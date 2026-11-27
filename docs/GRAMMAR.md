@@ -1,53 +1,28 @@
-﻿# FuckLang Grammar (MVP draft)
+# FuckLang Grammar (current)
 
-This is an initial, pragmatic grammar sketch for the current MVP implementation.
-It will evolve as semantics are formalized.
+Pragmatic grammar sketch for the current implementation.
 
 ## Lexical
 - UTF-8 source.
 - Whitespace ignored.
 - Comments: `// ...`, `# ...`, `/* ... */`.
 - Identifiers: Unicode alphabetic or `_`, followed by Unicode alphanumeric or `_`.
-- Keywords are reserved (see README/spec).
-- Literals: integers, floats, strings (`"..."` with escapes `\n \r \t \\ \" \0`), booleans `ЕБАТЬ`/`ХУЙ`, nil `НИХУЯ`.
+- Keywords are reserved.
+- Literals: integers, floats, strings (`"..."` escapes `\n \r \t \\ \" \0`), booleans `ЕБАТЬ`/`ХУЙ`, nil `НИХУЯ`/`ХУЙНЯ`, `ДОХУЯ` (big int constant).
 
-## Program
+## Statements
 ```ebnf
 program      = { statement } EOF ;
-```
-
-## Statements (MVP)
-```ebnf
-statement    = var_decl
-             | const_decl
-             | assign
-             | delete_stmt
-             | print_stmt
-             | show_stmt
-             | printf_stmt
-             | ask_stmt
-             | if_stmt
-             | while_stmt
-             | do_until_stmt
-             | for_stmt
-             | break_stmt
-             | continue_stmt
-             | func_decl
-             | return_stmt
-             | try_stmt
-             | throw_stmt
-             | panic_stmt
-             | import_stmt
-             | export_stmt
-             | struct_decl
-             | enum_decl
-             | type_alias
-             | block
-             | expr_stmt ;
+statement    = var_decl | const_decl | assign_or_expr | delete_stmt
+             | print_stmt | show_stmt | printf_stmt | ask_stmt
+             | if_stmt | while_stmt | do_until_stmt | for_stmt
+             | break_stmt | continue_stmt | func_decl | return_stmt
+             | try_stmt | throw_stmt | panic_stmt
+             | import_stmt | export_stmt | struct_decl | enum_decl | type_alias
+             | block ;
 
 var_decl     = "БЛЯТЬ" IDENT "=" expr [ ";" ] ;
 const_decl   = "КОНСТАНТА" IDENT "=" expr [ ";" ] ;
-assign       = IDENT "=" expr [ ";" ] ;
 delete_stmt  = "НАХУЙ" IDENT [ ";" ] ;
 print_stmt   = "ВЫВЕДИ" "(" expr ")" [ ";" ] ;
 show_stmt    = "ПОКАЖИ" "(" expr ")" [ ";" ] ;
@@ -64,16 +39,16 @@ return_stmt  = "ВЕРНИ" [ expr ] [ ";" ] ;
 try_stmt     = "ПОПРОБУЙ" block ("ОШИБКА" | "ПОЙМАЛ") [ "(" IDENT ")" ] block ;
 throw_stmt   = "ПРОВАЛ" expr [ ";" ] ;
 panic_stmt   = ("ПАНИКА" | "ПИЗДЕЦ") "(" expr ")" [ ";" ] ;
-import_stmt  = "ИМПОРТИРУЙ" IDENT [ ";" ] ;           # MVP placeholder
+import_stmt  = "ИМПОРТИРУЙ" (STRING | IDENT) [ "КАК" IDENT ] [ ";" ] ;
 export_stmt  = "ЭКСПОРТИРУЙ" statement ;
 struct_decl  = "СТРУКТУРА" IDENT "{" { IDENT [ "," | ";" ] } "}" ;
 enum_decl    = "ПЕРЕЧИСЛЕНИЕ" IDENT "{" { IDENT [ "," | ";" ] } "}" ;
 type_alias   = "ТИП" IDENT "=" IDENT [ ";" ] ;
 block        = "{" { statement } "}" ;
-expr_stmt    = expr [ ";" ] ;
+assign_or_expr = expr [ "=" expr ] [ ";" ] ;
 ```
 
-## Expressions (precedence, low to high)
+## Expressions
 ```ebnf
 expr         = or ;
 or           = and { "||" and } ;
@@ -83,12 +58,15 @@ cmp          = term { ("<" | "<=" | ">" | ">=") term } ;
 term         = factor { ("+" | "-") factor } ;
 factor       = unary { ("*" | "/" | "%") unary } ;
 unary        = ("!" | "-") unary | call ;
-call         = "ВЫЗОВИ" IDENT "(" [ expr { "," expr } ] ")" | primary ;
-primary      = INT | FLOAT | STRING | "ЕБАТЬ" | "ХУЙ" | "НИХУЯ" | "ХУЙНЯ" | IDENT | "(" expr ")" ;
+call         = "ВЫЗОВИ" IDENT "(" [ expr { "," expr } ] ")" | postfix ;
+postfix      = primary { "(" [ args ] ")" | "[" expr "]" | "." IDENT } ;
+primary      = INT | FLOAT | STRING | "ЕБАТЬ" | "ХУЙ" | "НИХУЯ" | "ХУЙНЯ" | "ДОХУЯ"
+             | IDENT | "АРГУМЕНТЫ" | "(" expr ")" | "[" [ expr { "," expr } ] "]" ;
 ```
 
 ## Notes
-- `ХУЙНЯ` is currently parsed as `НИХУЯ` literal in expression position and as an else-like branch marker in `ЕСЛИ`; this is a temporary MVP compromise and should be formalized.
-- `ДЛЯ (x: iter)` currently iterates: integer `n` => `0..n`, string => chars.
+- `ДЛЯ (x: iter)` iterates: int `n` => `0..n`, string => chars, array => elements.
 - `ДОЕБИСЬ { ... } ПОКА (cond)` executes body, then repeats while `cond` is truthy.
-- Function calls are also supported as identifier-call syntax may be added later; currently use `ВЫЗОВИ name(...)`.
+- `ИМПОРТИРУЙ "mod" КАК m` imports as module object; without `КАК` exports are injected into current scope.
+- `ДОХУЯ` is a big numeric constant (`i64::MAX`), `НИХУЯ` is nil.
+- Errors are intentionally rude and may include `пиздец ты еблан блять`.

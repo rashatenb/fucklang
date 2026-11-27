@@ -1,4 +1,4 @@
-﻿use clap::Parser;
+use clap::Parser;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -17,8 +17,10 @@ fn main() -> ExitCode {
     let args = Args::parse();
 
     let result = if let Some(code) = args.eval {
+        println!("ты просто босс блять");
         fucklang::cli::run_source("<eval>", &code)
     } else if let Some(file) = args.file {
+        println!("ты просто босс блять");
         fucklang::cli::run_file(&file)
     } else {
         fucklang::cli::repl()

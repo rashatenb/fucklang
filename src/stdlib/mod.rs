@@ -4,7 +4,11 @@ use std::rc::Rc;
 use std::cell::RefCell;
 
 pub fn register(env: &mut crate::runtime::EnvShim<'_>) {
-    for n in ["длина","тип","строка","число","пихни","выпихни","верх","низ","обрежь","есть","замени","раздели","соедини","подстрока","модуль","меньше","больше","корень","степень","округли","диапазон"] {
+    for n in [
+        "длина","тип","строка","число","пихни","выпихни","верх","низ","обрежь","есть",
+        "замени","раздели","соедини","подстрока","модуль","меньше","больше","корень","степень","округли","диапазон",
+        "голова","хвост","срез","вставь","индекс","разверни","пусто","сортируй","добавь","к_строке","поля","варианты"
+    ] {
         env.define(n, Value::Native(n.into()));
     }
 }
@@ -113,6 +117,119 @@ pub fn call_native(name: &str, args: &[Value], span: &Span) -> Result<Option<Val
             let mut v = Vec::new(); let mut i=start; while i<end { v.push(Value::Int(i)); i+=1; }
             Value::Array(Rc::new(RefCell::new(v)))
         }
+        "голова" => {
+            check_arity(name, args, 1, span)?;
+            match &args[0] {
+                Value::Array(a) => a.borrow().first().cloned().unwrap_or(Value::Nil),
+                Value::String(s) => s.chars().next().map(|c| Value::String(c.to_string())).unwrap_or(Value::Nil),
+                other => return Err(FuckLangError::runtime(span.clone(), format!("голова() ждёт массив или строку, а не {}", other.type_name()))),
+            }
+        }
+        "хвост" => {
+            check_arity(name, args, 1, span)?;
+            match &args[0] {
+                Value::Array(a) => { let b=a.borrow(); if b.is_empty() { Value::Array(Rc::new(RefCell::new(vec![]))) } else { Value::Array(Rc::new(RefCell::new(b[1..].to_vec()))) } }
+                Value::String(s) => { let chars: Vec<char>=s.chars().collect(); if chars.is_empty() { Value::String(String::new()) } else { Value::String(chars[1..].iter().collect()) } }
+                other => return Err(FuckLangError::runtime(span.clone(), format!("хвост() ждёт массив или строку, а не {}", other.type_name()))),
+            }
+        }
+        "срез" => {
+            if args.len() < 2 || args.len() > 3 { return Err(FuckLangError::runtime(span.clone(), "срез() ждёт 2 или 3 аргумента: (коллекция, старт, [конец])".to_string())); }
+            let start = int_arg(name,&args[1],span)?.max(0) as usize;
+            match &args[0] {
+                Value::Array(a) => {
+                    let b=a.borrow(); let end = if args.len()==3 { int_arg(name,&args[2],span)?.max(0) as usize } else { b.len() };
+                    let start=start.min(b.len()); let end=end.min(b.len());
+                    if start>end { return Err(FuckLangError::runtime(span.clone(), "срез(): старт больше конца, долбоёб".to_string())); }
+                    Value::Array(Rc::new(RefCell::new(b[start..end].to_vec())))
+                }
+                Value::String(s) => {
+                    let chars: Vec<char>=s.chars().collect();
+                    let end = if args.len()==3 { int_arg(name,&args[2],span)?.max(0) as usize } else { chars.len() };
+                    let start=start.min(chars.len()); let end=end.min(chars.len());
+                    if start>end { return Err(FuckLangError::runtime(span.clone(), "срез(): старт больше конца, долбоёб".to_string())); }
+                    Value::String(chars[start..end].iter().collect())
+                }
+                other => return Err(FuckLangError::runtime(span.clone(), format!("срез() ждёт массив или строку, а не {}", other.type_name()))),
+            }
+        }
+        "вставь" => {
+            check_arity(name, args, 3, span)?;
+            match &args[0] {
+                Value::Array(a) => {
+                    let idx = int_arg(name,&args[1],span)?;
+                    if idx < 0 { return Err(FuckLangError::runtime(span.clone(), "вставь(): индекс не может быть отрицательным, еблан".to_string())); }
+                    let mut b=a.borrow_mut(); let idx = (idx as usize).min(b.len());
+                    b.insert(idx, args[2].clone()); Value::Nil
+                }
+                other => return Err(FuckLangError::runtime(span.clone(), format!("вставь() ждёт массив, а не {}", other.type_name()))),
+            }
+        }
+        "индекс" => {
+            check_arity(name, args, 2, span)?;
+            match (&args[0], &args[1]) {
+                (Value::Array(a), needle) => {
+                    let b=a.borrow();
+                    match b.iter().position(|v| values_equal(v, needle)) { Some(i)=>Value::Int(i as i64), None=>Value::Int(-1) }
+                }
+                (Value::String(s), Value::String(needle)) => {
+                    match s.find(needle.as_str()) { Some(byte_i)=> { let char_i = s[..byte_i].chars().count(); Value::Int(char_i as i64) }, None=>Value::Int(-1) }
+                }
+                (a,b) => return Err(FuckLangError::runtime(span.clone(), format!("индекс() не работает для {} и {}", a.type_name(), b.type_name()))),
+            }
+        }
+        "разверни" => {
+            check_arity(name, args, 1, span)?;
+            match &args[0] {
+                Value::Array(a) => { let mut b=a.borrow().clone(); b.reverse(); Value::Array(Rc::new(RefCell::new(b))) }
+                Value::String(s) => Value::String(s.chars().rev().collect()),
+                other => return Err(FuckLangError::runtime(span.clone(), format!("разверни() ждёт массив или строку, а не {}", other.type_name()))),
+            }
+        }
+        "пусто" => {
+            check_arity(name, args, 1, span)?;
+            let empty = match &args[0] {
+                Value::String(s)=>s.is_empty(), Value::Array(a)=>a.borrow().is_empty(), Value::Nil=>true,
+                _=>false,
+            };
+            Value::Bool(empty)
+        }
+        "сортируй" => {
+            check_arity(name, args, 1, span)?;
+            match &args[0] {
+                Value::Array(a) => {
+                    let mut b=a.borrow().clone();
+                    b.sort_by(|x,y| value_sort_key(x).cmp(&value_sort_key(y)));
+                    Value::Array(Rc::new(RefCell::new(b)))
+                }
+                other => return Err(FuckLangError::runtime(span.clone(), format!("сортируй() ждёт массив, а не {}", other.type_name()))),
+            }
+        }
+        "добавь" => {
+            // alias for пихни
+            check_arity(name, args, 2, span)?;
+            match &args[0] { Value::Array(a)=>{a.borrow_mut().push(args[1].clone()); Value::Nil}, other=> return Err(FuckLangError::runtime(span.clone(), format!("добавь() ждёт массив, а не {}", other.type_name()))) }
+        }
+        "к_строке" => { check_arity(name, args, 1, span)?; Value::String(args[0].to_string()) }
+        "поля" => {
+            check_arity(name, args, 1, span)?;
+            match &args[0] {
+                Value::StructInstance { fields, .. } => {
+                    let mut keys: Vec<String> = fields.borrow().keys().cloned().collect();
+                    keys.sort();
+                    Value::Array(Rc::new(RefCell::new(keys.into_iter().map(Value::String).collect())))
+                }
+                Value::StructDef { fields, .. } => Value::Array(Rc::new(RefCell::new(fields.iter().map(|s| Value::String(s.clone())).collect()))),
+                other => return Err(FuckLangError::runtime(span.clone(), format!("поля() ждёт структуру или экземпляр, а не {}", other.type_name()))),
+            }
+        }
+        "варианты" => {
+            check_arity(name, args, 1, span)?;
+            match &args[0] {
+                Value::EnumDef { variants, .. } => Value::Array(Rc::new(RefCell::new(variants.iter().map(|s| Value::String(s.clone())).collect()))),
+                other => return Err(FuckLangError::runtime(span.clone(), format!("варианты() ждёт перечисление, а не {}", other.type_name()))),
+            }
+        }
         _ => return Ok(None),
     };
     Ok(Some(out))
@@ -143,11 +260,31 @@ fn values_equal(a: &Value, b: &Value) -> bool {
         (Value::String(a), Value::String(b)) => a == b,
         (Value::Bool(a), Value::Bool(b)) => a == b,
         (Value::Nil, Value::Nil) => true,
+        (Value::Array(a), Value::Array(b)) => {
+            let a=a.borrow(); let b=b.borrow();
+            a.len()==b.len() && a.iter().zip(b.iter()).all(|(x,y)| values_equal(x,y))
+        }
         (Value::EnumVariant { enum_name: ea, variant: va }, Value::EnumVariant { enum_name: eb, variant: vb }) => ea == eb && va == vb,
+        (Value::StructInstance { name: na, fields: fa }, Value::StructInstance { name: nb, fields: fb }) => {
+            if na!=nb { return false; }
+            let fa=fa.borrow(); let fb=fb.borrow();
+            fa.len()==fb.len() && fa.iter().all(|(k,v)| fb.get(k).map(|v2| values_equal(v,v2)).unwrap_or(false))
+        }
         _ => false,
     }
 }
 
+
+fn value_sort_key(v: &Value) -> (u8, String, i64) {
+    match v {
+        Value::Int(n) => (0, String::new(), *n),
+        Value::Float(n) => (1, n.to_string(), 0),
+        Value::String(s) => (2, s.clone(), 0),
+        Value::Bool(b) => (3, String::new(), if *b {1} else {0}),
+        Value::Nil => (4, String::new(), 0),
+        other => (5, other.to_string(), 0),
+    }
+}
 fn check_arity(name: &str, args: &[Value], expected: usize, span: &Span) -> Result<()> {
     if args.len() != expected {
         return Err(FuckLangError::runtime(span.clone(), format!("{}() ждёт {} арг., а получил {}", name, expected, args.len())));

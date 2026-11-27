@@ -1,4 +1,4 @@
-﻿use crate::error::Span;
+use crate::error::Span;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Literal {
@@ -57,7 +57,7 @@ pub enum StmtKind {
     Try { body: Vec<Stmt>, catch_name: Option<String>, catch_body: Vec<Stmt> },
     Throw(Expr),
     Panic(Expr),
-    Import { path: String },
+    Import { path: String, alias: Option<String> },
     Export { item: Box<Stmt> },
     StructDecl { name: String, fields: Vec<String> },
     EnumDecl { name: String, variants: Vec<String> },

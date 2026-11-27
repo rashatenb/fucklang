@@ -1,218 +1,173 @@
-﻿mod token;
+pub mod token;
 pub use token::{Token, TokenKind};
 
 use crate::error::{FuckLangError, Result, Span};
 
 pub struct Lexer<'a> {
     file: String,
-    src: &'a [u8],
-    chars: std::str::Chars<'a>,
-    pos: usize, // byte offset
+    chars: Vec<char>,
+    pos: usize,
     line: usize,
     col: usize,
+    _src: std::marker::PhantomData<&'a str>,
 }
 
 impl<'a> Lexer<'a> {
-    pub fn new(file: impl Into<String>, source: &'a str) -> Self {
-        // Strip UTF-8 BOM if present
-        let source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
+    pub fn new(file: impl Into<String>, src: &'a str) -> Self {
+        let src = src.strip_prefix('\u{feff}').unwrap_or(src);
         Self {
             file: file.into(),
-            src: source.as_bytes(),
-            chars: source.chars(),
+            chars: src.chars().collect(),
             pos: 0,
             line: 1,
             col: 1,
+            _src: std::marker::PhantomData,
         }
     }
 
     pub fn tokenize(mut self) -> Result<Vec<Token>> {
         let mut tokens = Vec::new();
-        loop {
-            let tok = self.next_token()?;
-            let eof = matches!(tok.kind, TokenKind::Eof);
+        while !self.is_at_end() {
+            self.skip_ws_and_comments()?;
+            if self.is_at_end() { break; }
+            let start = self.pos;
+            let line = self.line;
+            let col = self.col;
+            let ch = self.bump().unwrap();
+
+            let tok = match ch {
+                '+' => self.simple(TokenKind::Plus, "+", line, col),
+                '-' => self.simple(TokenKind::Minus, "-", line, col),
+                '*' => self.simple(TokenKind::Star, "*", line, col),
+                '/' => self.simple(TokenKind::Slash, "/", line, col),
+                '%' => self.simple(TokenKind::Percent, "%", line, col),
+                '(' => self.simple(TokenKind::LParen, "(", line, col),
+                ')' => self.simple(TokenKind::RParen, ")", line, col),
+                '{' => self.simple(TokenKind::LBrace, "{", line, col),
+                '}' => self.simple(TokenKind::RBrace, "}", line, col),
+                '[' => self.simple(TokenKind::LBracket, "[", line, col),
+                ']' => self.simple(TokenKind::RBracket, "]", line, col),
+                ',' => self.simple(TokenKind::Comma, ",", line, col),
+                ';' => self.simple(TokenKind::Semicolon, ";", line, col),
+                ':' => self.simple(TokenKind::Colon, ":", line, col),
+                '.' => self.simple(TokenKind::Dot, ".", line, col),
+                '=' => {
+                    if self.match_char('=') { self.simple(TokenKind::EqEq, "==", line, col) }
+                    else { self.simple(TokenKind::Assign, "=", line, col) }
+                }
+                '!' => {
+                    if self.match_char('=') { self.simple(TokenKind::BangEq, "!=", line, col) }
+                    else { self.simple(TokenKind::Bang, "!", line, col) }
+                }
+                '<' => {
+                    if self.match_char('=') { self.simple(TokenKind::LtEq, "<=", line, col) }
+                    else { self.simple(TokenKind::Lt, "<", line, col) }
+                }
+                '>' => {
+                    if self.match_char('=') { self.simple(TokenKind::GtEq, ">=", line, col) }
+                    else { self.simple(TokenKind::Gt, ">", line, col) }
+                }
+                '&' => {
+                    if self.match_char('&') { self.simple(TokenKind::AndAnd, "&&", line, col) }
+                    else { return Err(FuckLangError::lex(self.span(line,col,1), "Один '&' - это не то. Пиши '&&', долбоёб")); }
+                }
+                '|' => {
+                    if self.match_char('|') { self.simple(TokenKind::OrOr, "||", line, col) }
+                    else { return Err(FuckLangError::lex(self.span(line,col,1), "Один '|' - хуйня. Пиши '||'")); }
+                }
+                '"' => self.lex_string(line, col)?,
+                c if c.is_ascii_digit() => self.lex_number(start, line, col),
+                c if is_ident_start(c) => self.lex_ident(start, line, col),
+                _ => return Err(FuckLangError::lex(self.span(line,col,1), format!("Неизвестный символ '{}', нахуй это", ch))),
+            };
             tokens.push(tok);
-            if eof { break; }
         }
+        tokens.push(Token::new(TokenKind::Eof, "", self.span(self.line, self.col, 0)));
         Ok(tokens)
     }
 
-    fn peek(&self) -> Option<char> {
-        self.chars.clone().next()
+    fn is_at_end(&self) -> bool { self.pos >= self.chars.len() }
+    fn peek(&self) -> Option<char> { self.chars.get(self.pos).copied() }
+    fn peek_next(&self) -> Option<char> { self.chars.get(self.pos + 1).copied() }
+    fn bump(&mut self) -> Option<char> {
+        let c = self.chars.get(self.pos).copied()?;
+        self.pos += 1;
+        if c == '\n' { self.line += 1; self.col = 1; } else { self.col += 1; }
+        Some(c)
     }
-
-    fn peek_next(&self) -> Option<char> {
-        let mut it = self.chars.clone();
-        it.next();
-        it.next()
+    fn match_char(&mut self, expected: char) -> bool {
+        if self.peek() == Some(expected) { self.bump(); true } else { false }
     }
-
-    fn advance(&mut self) -> Option<char> {
-        let ch = self.chars.next()?;
-        self.pos += ch.len_utf8();
-        if ch == '\n' {
-            self.line += 1;
-            self.col = 1;
-        } else {
-            self.col += 1;
-        }
-        Some(ch)
-    }
-
-    fn span_from(&self, start_line: usize, start_col: usize, start_pos: usize) -> Span {
-        let len = self.pos.saturating_sub(start_pos).max(1);
-        Span::new(self.file.clone(), start_line, start_col, len)
-    }
+    fn span(&self, line: usize, col: usize, len: usize) -> Span { Span::new(self.file.clone(), line, col, len.max(1)) }
+    fn simple(&self, kind: TokenKind, lex: &str, line: usize, col: usize) -> Token { Token::new(kind, lex, self.span(line,col,lex.chars().count())) }
 
     fn skip_ws_and_comments(&mut self) -> Result<()> {
         loop {
-            match self.peek() {
-                Some(c) if c.is_whitespace() => { self.advance(); }
-                Some('/') if self.peek_next() == Some('/') => {
-                    while let Some(c) = self.peek() {
-                        self.advance();
-                        if c == '\n' { break; }
-                    }
-                }
-                Some('#') => {
-                    while let Some(c) = self.peek() {
-                        self.advance();
-                        if c == '\n' { break; }
-                    }
-                }
-                Some('/') if self.peek_next() == Some('*') => {
-                    let (sl, sc, sp) = (self.line, self.col, self.pos);
-                    self.advance(); self.advance();
-                    let mut closed = false;
-                    while let Some(c) = self.advance() {
-                        if c == '*' && self.peek() == Some('/') {
-                            self.advance();
-                            closed = true;
-                            break;
-                        }
-                    }
-                    if !closed {
-                        return Err(FuckLangError::lex(self.span_from(sl, sc, sp), "Незакрытый блочный комментарий, долбоёб"));
-                    }
-                }
-                _ => break,
+            while let Some(c) = self.peek() { if c.is_whitespace() { self.bump(); } else { break; } }
+            if self.peek() == Some('/') && self.peek_next() == Some('/') {
+                while let Some(c) = self.peek() { self.bump(); if c == '\n' { break; } }
+                continue;
             }
+            if self.peek() == Some('#') {
+                while let Some(c) = self.peek() { self.bump(); if c == '\n' { break; } }
+                continue;
+            }
+            if self.peek() == Some('/') && self.peek_next() == Some('*') {
+                let (sl, sc) = (self.line, self.col);
+                self.bump(); self.bump();
+                let mut closed = false;
+                while let Some(c) = self.bump() {
+                    if c == '*' && self.peek() == Some('/') { self.bump(); closed = true; break; }
+                }
+                if !closed { return Err(FuckLangError::lex(self.span(sl,sc,2), "Комментарий /* ... */ не закрыт, еблан")); }
+                continue;
+            }
+            break;
         }
         Ok(())
     }
 
-    fn next_token(&mut self) -> Result<Token> {
-        self.skip_ws_and_comments()?;
-        let (sl, sc, sp) = (self.line, self.col, self.pos);
-        let Some(ch) = self.advance() else {
-            return Ok(Token::new(TokenKind::Eof, "", Span::point(self.file.clone(), self.line, self.col)));
-        };
-
-        let kind = match ch {
-            '+' => TokenKind::Plus,
-            '-' => TokenKind::Minus,
-            '*' => TokenKind::Star,
-            '/' => TokenKind::Slash,
-            '%' => TokenKind::Percent,
-            '(' => TokenKind::LParen,
-            ')' => TokenKind::RParen,
-            '{' => TokenKind::LBrace,
-            '}' => TokenKind::RBrace,
-            '[' => TokenKind::LBracket,
-            ']' => TokenKind::RBracket,
-            ',' => TokenKind::Comma,
-            ';' => TokenKind::Semicolon,
-            ':' => TokenKind::Colon,
-            '.' => TokenKind::Dot,
-            '!' => if self.peek() == Some('=') { self.advance(); TokenKind::BangEq } else { TokenKind::Bang },
-            '=' => if self.peek() == Some('=') { self.advance(); TokenKind::EqEq } else { TokenKind::Assign },
-            '<' => if self.peek() == Some('=') { self.advance(); TokenKind::LtEq } else { TokenKind::Lt },
-            '>' => if self.peek() == Some('=') { self.advance(); TokenKind::GtEq } else { TokenKind::Gt },
-            '&' => if self.peek() == Some('&') { self.advance(); TokenKind::AndAnd } else {
-                return Err(FuckLangError::lex(self.span_from(sl, sc, sp), "Одинокий '&' — это не то. Пиши '&&', ебана"));
-            },
-            '|' => if self.peek() == Some('|') { self.advance(); TokenKind::OrOr } else {
-                return Err(FuckLangError::lex(self.span_from(sl, sc, sp), "Одинокий '|' — хуйня. Пиши '||'"));
-            },
-            '"' => return self.string(sl, sc, sp),
-            c if c.is_ascii_digit() => return self.number(c, sl, sc, sp),
-            c if is_ident_start(c) => return self.ident(c, sl, sc, sp),
-            _ => return Err(FuckLangError::lex(self.span_from(sl, sc, sp), format!("Непонятный символ '{}', нахуй его", ch))),
-        };
-
-        let lexeme = std::str::from_utf8(&self.src[sp..self.pos]).unwrap_or("").to_string();
-        Ok(Token::new(kind, lexeme, self.span_from(sl, sc, sp)))
-    }
-
-    fn string(&mut self, sl: usize, sc: usize, sp: usize) -> Result<Token> {
-        let mut out = String::new();
-        let mut closed = false;
-        while let Some(c) = self.advance() {
-            match c {
-                '"' => { closed = true; break; }
-                '\\' => {
-                    let Some(esc) = self.advance() else { break };
-                    let mapped = match esc {
-                        'n' => '\n', 'r' => '\r', 't' => '\t', '\\' => '\\', '"' => '"', '0' => '\0',
-                        other => return Err(FuckLangError::lex(self.span_from(sl, sc, sp), format!("Хуёвая escape-последовательность: \\{}", other))),
-                    };
-                    out.push(mapped);
-                }
-                '\n' => return Err(FuckLangError::lex(self.span_from(sl, sc, sp), "Строку закрой, блядь, перенос строки внутри")),
-                other => out.push(other),
-            }
-        }
-        if !closed {
-            return Err(FuckLangError::lex(self.span_from(sl, sc, sp), "Незакрытая строка — кавычку поставь, долбоёб"));
-        }
-        let lexeme = std::str::from_utf8(&self.src[sp..self.pos]).unwrap_or("").to_string();
-        Ok(Token::new(TokenKind::String(out), lexeme, self.span_from(sl, sc, sp)))
-    }
-
-    fn number(&mut self, first: char, sl: usize, sc: usize, sp: usize) -> Result<Token> {
-        let mut text = String::new();
-        text.push(first);
+    fn lex_string(&mut self, line: usize, col: usize) -> Result<Token> {
+        let mut value = String::new();
         while let Some(c) = self.peek() {
-            if c.is_ascii_digit() || c == '_' { text.push(c); self.advance(); } else { break; }
+            if c == '"' { break; }
+            let c = self.bump().unwrap();
+            if c == '\\' {
+                let esc = self.bump().ok_or_else(|| FuckLangError::lex(self.span(line,col,1), "Строка оборвалась на escape, блядь"))?;
+                let r = match esc {
+                    'n' => '\n', 'r' => '\r', 't' => '\t', '\\' => '\\', '"' => '"', '0' => '\0',
+                    other => return Err(FuckLangError::lex(self.span(self.line,self.col.saturating_sub(1),1), format!("Хуёвый escape \\{other}"))),
+                };
+                value.push(r);
+            } else { value.push(c); }
         }
+        if self.peek() != Some('"') { return Err(FuckLangError::lex(self.span(line,col,1), "Строку закрой, сука, кавычку забыл")); }
+        self.bump();
+        Ok(Token::new(TokenKind::String(value.clone()), format!("\"{}\"", value), self.span(line,col,1)))
+    }
+
+    fn lex_number(&mut self, start: usize, line: usize, col: usize) -> Token {
+        while let Some(c) = self.peek() { if c.is_ascii_digit() { self.bump(); } else { break; } }
         let mut is_float = false;
         if self.peek() == Some('.') && self.peek_next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
-            is_float = true;
-            text.push('.'); self.advance();
-            while let Some(c) = self.peek() {
-                if c.is_ascii_digit() || c == '_' { text.push(c); self.advance(); } else { break; }
-            }
+            is_float = true; self.bump();
+            while let Some(c) = self.peek() { if c.is_ascii_digit() { self.bump(); } else { break; } }
         }
-        let clean: String = text.chars().filter(|c| *c != '_').collect();
-        let lexeme = std::str::from_utf8(&self.src[sp..self.pos]).unwrap_or("").to_string();
-        if is_float {
-            let v: f64 = clean.parse().map_err(|_| FuckLangError::lex(self.span_from(sl, sc, sp), "Не могу распарсить дробное число"))?;
-            Ok(Token::new(TokenKind::Float(v), lexeme, self.span_from(sl, sc, sp)))
-        } else {
-            let v: i64 = clean.parse().map_err(|_| FuckLangError::lex(self.span_from(sl, sc, sp), "Число слишком здоровое или кривая хуйня"))?;
-            Ok(Token::new(TokenKind::Int(v), lexeme, self.span_from(sl, sc, sp)))
-        }
+        let text: String = self.chars[start..self.pos].iter().collect();
+        if is_float { Token::new(TokenKind::Float(text.parse().unwrap_or(0.0)), text.clone(), self.span(line,col,text.chars().count())) }
+        else { Token::new(TokenKind::Int(text.parse().unwrap_or(0)), text.clone(), self.span(line,col,text.chars().count())) }
     }
 
-    fn ident(&mut self, first: char, sl: usize, sc: usize, sp: usize) -> Result<Token> {
-        let mut text = String::new();
-        text.push(first);
-        while let Some(c) = self.peek() {
-            if is_ident_continue(c) { text.push(c); self.advance(); } else { break; }
-        }
-        let lexeme = std::str::from_utf8(&self.src[sp..self.pos]).unwrap_or("").to_string();
+    fn lex_ident(&mut self, start: usize, line: usize, col: usize) -> Token {
+        while let Some(c) = self.peek() { if is_ident_continue(c) { self.bump(); } else { break; } }
+        let text: String = self.chars[start..self.pos].iter().collect();
         let kind = keyword_or_ident(&text);
-        Ok(Token::new(kind, lexeme, self.span_from(sl, sc, sp)))
+        Token::new(kind, text.clone(), self.span(line,col,text.chars().count()))
     }
 }
 
-fn is_ident_start(c: char) -> bool {
-    c.is_alphabetic() || c == '_'
-}
-
-fn is_ident_continue(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
+fn is_ident_start(c: char) -> bool { c.is_alphabetic() || c == '_' }
+fn is_ident_continue(c: char) -> bool { c.is_alphanumeric() || c == '_' }
 
 fn keyword_or_ident(s: &str) -> TokenKind {
     match s {
@@ -222,6 +177,7 @@ fn keyword_or_ident(s: &str) -> TokenKind {
         "ПИЗДЕЦ" => TokenKind::Pizdec,
         "ХУЙ" => TokenKind::Huy,
         "ЕБАТЬ" => TokenKind::Ebat,
+        "ДОХУЯ" => TokenKind::Dohuya,
         "ВЫВЕДИ" => TokenKind::Vyvedi,
         "СПРОСИ" => TokenKind::Sprosi,
         "НАПЕЧАТАЙ" => TokenKind::Napechatay,
@@ -253,6 +209,7 @@ fn keyword_or_ident(s: &str) -> TokenKind {
         "АСИНХРОННО" => TokenKind::Asinhronno,
         "ЖДИ" => TokenKind::Zhdi,
         "ПАНИКА" => TokenKind::Panika,
+        "КАК" => TokenKind::Kak,
         _ => TokenKind::Ident(s.to_string()),
     }
 }

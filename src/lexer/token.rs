@@ -1,4 +1,4 @@
-﻿use crate::error::Span;
+use crate::error::Span;
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -16,6 +16,7 @@ pub enum TokenKind {
     Pizdec,     // ПИЗДЕЦ
     Huy,        // ХУЙ (false)
     Ebat,       // ЕБАТЬ (true)
+    Dohuya,     // ДОХУЯ
 
     // io
     Vyvedi,     // ВЫВЕДИ
@@ -26,8 +27,8 @@ pub enum TokenKind {
     // conditions
     Esli,       // ЕСЛИ
     Inache,     // ИНАЧЕ
-    Poshlo,     // ПОШЛО (reserved/block marker)
-    Huynya,     // ХУЙНЯ (alt branch marker / placeholder value by grammar decision)
+    Poshlo,     // ПОШЛО
+    Huynya,     // ХУЙНЯ
 
     // loops
     Poka,       // ПОКА
@@ -59,6 +60,7 @@ pub enum TokenKind {
     Asinhronno, // АСИНХРОННО
     Zhdi,       // ЖДИ
     Panika,     // ПАНИКА
+    Kak,        // КАК
 
     // operators / punctuation
     Plus, Minus, Star, Slash, Percent,

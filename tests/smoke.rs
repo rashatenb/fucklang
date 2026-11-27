@@ -52,3 +52,52 @@ fn try_catch_works() {
     "#;
     assert_eq!(run_ok(src), "ok");
 }
+
+
+#[test]
+fn dohuya_nihuya_work() {
+    let src = r#"
+        БЛЯТЬ a = НИХУЯ;
+        БЛЯТЬ b = ДОХУЯ;
+        ЕСЛИ (a == НИХУЯ && b > 1000000) { ВЫВЕДИ("ok"); } ИНАЧЕ { ВЫВЕДИ("bad"); }
+    "#;
+    assert_eq!(run_ok(src), "ok");
+}
+
+#[test]
+fn stdlib_arrays_strings_work() {
+    let src = r#"
+        БЛЯТЬ a = [3,1,2];
+        БЛЯТЬ b = сортируй(a);
+        БЛЯТЬ c = разверни([1,2,3]);
+        БЛЯТЬ s = соедини(раздели("а-б-в","-"), ":");
+        ЕСЛИ (голова(b) == 1 && голова(c) == 3 && s == "а:б:в" && пусто([])) { ВЫВЕДИ("ok"); } ИНАЧЕ { ВЫВЕДИ("bad"); }
+    "#;
+    assert_eq!(run_ok(src), "ok");
+}
+
+#[test]
+fn import_alias_and_export_work() {
+    let dir = std::env::temp_dir().join(format!("fucklang_test_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let mod_path = dir.join("m.fuck");
+    let main_path = dir.join("main.fuck");
+    std::fs::write(&mod_path, "ЭКСПОРТИРУЙ ФУНКЦИЯ add(a,b){ ВЕРНИ a+b; }\nБЛЯТЬ секрет=1;\n").unwrap();
+    std::fs::write(&main_path, "ИМПОРТИРУЙ \"m.fuck\" КАК m;\nВЫВЕДИ(m.add(2,3));\n").unwrap();
+    let res = fucklang::cli::run_file(&main_path);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(res.is_ok());
+}
+
+#[test]
+fn struct_enum_work() {
+    let src = r#"
+        СТРУКТУРА Юзер { имя возраст }
+        БЛЯТЬ u = Юзер("Титан", 20);
+        u.возраст = 21;
+        ПЕРЕЧИСЛЕНИЕ Цвет { Красный Синий }
+        БЛЯТЬ c = Цвет.Красный;
+        ЕСЛИ (u.имя == "Титан" && u.возраст == 21 && c == Цвет.Красный) { ВЫВЕДИ("ok"); } ИНАЧЕ { ВЫВЕДИ("bad"); }
+    "#;
+    assert_eq!(run_ok(src), "ok");
+}
