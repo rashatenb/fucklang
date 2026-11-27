@@ -40,7 +40,7 @@ pub enum TokenKind {
     Funktsiya,  // ФУНКЦИЯ
     Vyzovi,     // ВЫЗОВИ
     Verni,      // ВЕРНИ
-    Argumenty,  // АРГУМЕНТЫ (reserved)
+    Argumenty,  // АРГУМЕНТЫ
 
     // errors
     Poprobuy,   // ПОПРОБУЙ

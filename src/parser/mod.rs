@@ -5,12 +5,11 @@ use crate::lexer::{Token, TokenKind};
 pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
-    file: String,
 }
 
 impl Parser {
-    pub fn new(file: impl Into<String>, tokens: Vec<Token>) -> Self {
-        Self { tokens, pos: 0, file: file.into() }
+    pub fn new(_file: impl Into<String>, tokens: Vec<Token>) -> Self {
+        Self { tokens, pos: 0 }
     }
 
     pub fn parse_program(&mut self) -> Result<Program> {
@@ -36,18 +35,7 @@ impl Parser {
         self.prev()
     }
 
-    fn check(&self, k: &TokenKind) -> bool { std::mem::discriminant(self.peek_kind()) == std::mem::discriminant(k) || self.peek_kind() == k }
 
-    fn matches(&mut self, kinds: &[TokenKind]) -> bool {
-        for k in kinds {
-            let same = match (self.peek_kind(), k) {
-                (TokenKind::Ident(_), TokenKind::Ident(_)) => true,
-                _ => std::mem::discriminant(self.peek_kind()) == std::mem::discriminant(k),
-            };
-            if same { self.bump(); return true; }
-        }
-        false
-    }
 
     fn consume(&mut self, kind: &TokenKind, msg: &str) -> Result<&Token> {
         let same = match (self.peek_kind(), kind) {
@@ -538,6 +526,7 @@ impl Parser {
             TokenKind::Nihuya => { self.bump(); Ok(Expr { span, kind: ExprKind::Literal(Literal::Nil) }) }
             TokenKind::Huynya => { self.bump(); Ok(Expr { span, kind: ExprKind::Literal(Literal::Nil) }) }
             TokenKind::Ident(name) => { self.bump(); Ok(Expr { span, kind: ExprKind::Ident(name) }) }
+            TokenKind::Argumenty => { self.bump(); Ok(Expr { span, kind: ExprKind::Ident("АРГУМЕНТЫ".to_string()) }) }
             TokenKind::LParen => {
                 self.bump();
                 let expr = self.parse_expr()?;

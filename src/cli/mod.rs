@@ -33,30 +33,66 @@ pub fn run_source(name: &str, source: &str) -> Result<()> {
 }
 
 pub fn repl() -> Result<()> {
-    println!("FuckLang REPL. Пиши код, 'выйди' или 'exit' чтобы свалить, 'сброс' чтобы очистить мозги интерпретатору.");
+    println!("FuckLang REPL. Пиши код, 'выйди'/'exit' чтобы свалить, 'сброс'/'reset' чтобы очистить мозги. Пустая строка в многострочном вводе — выполнить.");
     let mut interp = Interpreter::new();
     let mut loading = HashSet::new();
     let mut line_no = 0usize;
+    let mut buffer = String::new();
     loop {
-        print!("ебать> ");
+        let prompt = if buffer.is_empty() { "ебать> " } else { "...   " };
+        print!("{prompt}");
         io::stdout().flush().ok();
         let mut line = String::new();
         let read = io::stdin().read_line(&mut line).map_err(|e| FuckLangError::io(PathBuf::from("<repl>"), e.to_string()))?;
         if read == 0 { println!("\nПошёл нахуй, REPL закрыт."); break; }
-        let trimmed = line.trim();
-        if trimmed.is_empty() { continue; }
-        if trimmed == "выйди" || trimmed == "exit" || trimmed == "quit" { println!("Съебался красиво."); break; }
-        if trimmed == "сброс" || trimmed == "reset" { interp = Interpreter::new(); println!("Сбросил всё, как будто ничего не было, блядь."); continue; }
+        let trimmed_end = line.trim_end_matches(['\r','\n']);
 
-        line_no += 1;
-        let name = format!("<repl:{line_no}>");
-        let lexer = Lexer::new(&name, trimmed);
-        let tokens = match lexer.tokenize() { Ok(t) => t, Err(e) => { eprintln!("{e}"); continue; } };
-        let mut parser = Parser::new(&name, tokens);
-        let program = match parser.parse_program() { Ok(p) => p, Err(e) => { eprintln!("{e}"); continue; } };
-        if let Err(e) = interp.run_with_loader(&program, &mut loading) {
-            eprintln!("{e}");
+        if buffer.is_empty() {
+            let cmd = trimmed_end.trim();
+            if cmd.is_empty() { continue; }
+            if cmd == "выйди" || cmd == "exit" || cmd == "quit" { println!("Съебался красиво."); break; }
+            if cmd == "сброс" || cmd == "reset" { interp = Interpreter::new(); loading.clear(); println!("Сбросил всё, как будто ничего не было, блядь."); continue; }
+        } else if trimmed_end.trim().is_empty() {
+            let src = std::mem::take(&mut buffer);
+            line_no += 1;
+            eval_repl_chunk(&mut interp, &mut loading, &src, line_no);
+            continue;
+        }
+
+        buffer.push_str(trimmed_end);
+        buffer.push('\n');
+
+        // auto-exec when braces/parens/brackets balanced
+        let mut opens: i32 = 0;
+        for ch in buffer.chars() { match ch { '{'|'('|'[' => opens+=1, '}'|')'|']' => opens-=1, _=>{} } }
+        if opens <= 0 {
+            let src = std::mem::take(&mut buffer);
+            line_no += 1;
+            eval_repl_chunk(&mut interp, &mut loading, &src, line_no);
         }
     }
     Ok(())
+}
+
+fn eval_repl_chunk(interp: &mut Interpreter, loading: &mut HashSet<PathBuf>, src: &str, line_no: usize) {
+    let name = format!("<repl:{line_no}>");
+    let lexer = Lexer::new(&name, src);
+    let tokens = match lexer.tokenize() { Ok(t) => t, Err(e) => { eprintln!("{e}"); return; } };
+    let mut parser = Parser::new(&name, tokens);
+    match parser.parse_program() {
+        Ok(program) => {
+            // if single expression statement, print its value
+            if program.items.len() == 1 {
+                if let crate::ast::StmtKind::Expr(expr) = &program.items[0].kind {
+                    match interp.eval_expr_public(expr) {
+                        Ok(v) => { if !matches!(v, crate::runtime::Value::Nil) { println!("=> {v}"); } }
+                        Err(e) => eprintln!("{e}"),
+                    }
+                    return;
+                }
+            }
+            if let Err(e) = interp.run_with_loader(&program, loading) { eprintln!("{e}"); }
+        }
+        Err(e) => eprintln!("{e}"),
+    }
 }

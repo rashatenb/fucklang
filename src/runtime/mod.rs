@@ -100,7 +100,7 @@ impl fmt::Display for Value {
 }
 
 #[derive(Debug, Clone)]
-struct Env {
+pub(crate) struct Env {
     vars: HashMap<String, Value>,
     consts: std::collections::HashSet<String>,
     parent: Option<Box<Env>>,
@@ -114,7 +114,6 @@ impl Env {
         else if let Some(p) = &self.parent { p.get(name) }
         else { None }
     }
-    fn set_local(&mut self, name: String, value: Value) { self.vars.insert(name, value); }
     fn set_const(&mut self, name: String, value: Value) { self.consts.insert(name.clone()); self.vars.insert(name, value); }
     fn assign(&mut self, name: &str, value: Value) -> bool {
         if self.consts.contains(name) { return false; } // caller handles error
@@ -147,6 +146,7 @@ enum Flow {
 pub struct Interpreter {
     env: Env,
     base_dir: std::path::PathBuf,
+    call_args: Vec<Vec<Value>>,
 }
 
 impl Default for Interpreter { fn default() -> Self { Self::new() } }
@@ -159,12 +159,16 @@ impl Interpreter {
     pub fn with_base_dir(base_dir: std::path::PathBuf) -> Self {
         let mut env = Env::new();
         crate::stdlib::register(&mut EnvShim(&mut env));
-        Self { env, base_dir }
+        Self { env, base_dir, call_args: Vec::new() }
     }
 
     pub fn run(&mut self, program: &Program) -> Result<()> {
         let mut loading = std::collections::HashSet::new();
         self.run_with_loader(program, &mut loading)
+    }
+
+    pub fn eval_expr_public(&mut self, expr: &Expr) -> Result<Value> {
+        self.eval_expr(expr)
     }
 
     pub fn run_with_loader(&mut self, program: &Program, loading: &mut std::collections::HashSet<std::path::PathBuf>) -> Result<()> {
@@ -407,9 +411,15 @@ impl Interpreter {
                 Literal::Bool(b) => Value::Bool(*b),
                 Literal::Nil => Value::Nil,
             }),
-            ExprKind::Ident(name) => self.env.get(name).ok_or_else(|| {
-                FuckLangError::runtime(expr.span.clone(), format!("Переменная '{name}' не найдена. Ты её вообще объявлял, умник?"))
-            }),
+            ExprKind::Ident(name) => {
+                if name == "АРГУМЕНТЫ" {
+                    let args = self.call_args.last().cloned().unwrap_or_default();
+                    return Ok(Value::Array(Rc::new(RefCell::new(args))));
+                }
+                self.env.get(name).ok_or_else(|| {
+                    FuckLangError::runtime(expr.span.clone(), format!("Переменная '{name}' не найдена. Ты её вообще объявлял, умник?"))
+                })
+            }
             ExprKind::Grouping(inner) => self.eval_expr(inner),
             ExprKind::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
@@ -534,12 +544,14 @@ impl Interpreter {
                 }
                 let parent = std::mem::replace(&mut self.env, Env::new());
                 self.env = Env::with_parent(parent);
-                for (p, v) in params.iter().zip(argv.into_iter()) { self.env.define(p.clone(), v); }
+                for (p, v) in params.iter().zip(argv.iter().cloned()) { self.env.define(p.clone(), v); }
+                self.call_args.push(argv);
                 let mut loading = std::collections::HashSet::new();
-                let flow = self.exec_block(&body, &mut loading)?;
+                let flow = self.exec_block(&body, &mut loading);
+                self.call_args.pop();
                 let child = std::mem::replace(&mut self.env, Env::new());
                 self.env = *child.parent.unwrap();
-                match flow {
+                match flow? {
                     Flow::Return(v) => Ok(v),
                     Flow::None => Ok(Value::Nil),
                     Flow::Break => Err(FuckLangError::runtime(span, "ПРЕРВИ вылетел из функции — хуёво написал")),
@@ -651,7 +663,7 @@ impl Interpreter {
 }
 
 // Helper to let stdlib register into env without exposing Env internals publicly in a messy way
-pub struct EnvShim<'a>(pub &'a mut Env);
+pub struct EnvShim<'a>(pub(crate) &'a mut Env);
 impl<'a> EnvShim<'a> {
     pub fn define(&mut self, name: impl Into<String>, value: Value) {
         self.0.define(name.into(), value);
