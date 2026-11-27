@@ -55,7 +55,7 @@ impl Parser {
             _ => std::mem::discriminant(self.peek_kind()) == std::mem::discriminant(kind),
         };
         if same { Ok(self.bump()) } else {
-            Err(FuckLangError::parse(self.peek().span.clone(), format!("{msg}, а получил {:?}", self.peek_kind())))
+            Err(FuckLangError::parse(self.peek().span.clone(), format!("{msg}, а получил {:?}. {}", self.peek_kind(), Self::friendly_hint(self.peek_kind(), Some(kind)))))
         }
     }
 
@@ -63,12 +63,36 @@ impl Parser {
         let tok = self.peek().clone();
         match tok.kind {
             TokenKind::Ident(name) => { self.bump(); Ok(name) }
-            _ => Err(FuckLangError::parse(tok.span, format!("{msg}, а получил {:?}", tok.kind))),
+            _ => Err(FuckLangError::parse(tok.span, format!("{msg}, а получил {:?}. {}", tok.kind, Self::friendly_hint(&tok.kind, None)))),
         }
     }
 
     fn eat_semi(&mut self) {
         if matches!(self.peek_kind(), TokenKind::Semicolon) { self.bump(); }
+    }
+
+    fn friendly_hint(got: &TokenKind, expected: Option<&TokenKind>) -> String {
+        if let Some(exp) = expected {
+            if matches!(exp, TokenKind::RParen) && matches!(got, TokenKind::Semicolon | TokenKind::RBrace | TokenKind::Eof) {
+                return "Скобку ')' забыл закрыть, долбоёб.".to_string();
+            }
+            if matches!(exp, TokenKind::RBracket) {
+                return "Массив или индекс не закрыл: где ']' , сука?".to_string();
+            }
+            if matches!(exp, TokenKind::RBrace) {
+                return "Блок не закрыт: поставь '}' , блядь.".to_string();
+            }
+            if matches!(exp, TokenKind::Assign) {
+                return "Тут ждали '='. Ты присваивание писал или херню?".to_string();
+            }
+        }
+        match got {
+            TokenKind::Eof => "Файл кончился внезапно, как твоя уверенность. Допиши код, блядь.".to_string(),
+            TokenKind::RBrace => "Лишняя '}' или ты блок раньше времени захлопнул, еблан.".to_string(),
+            TokenKind::RParen => "Лишняя ')' вылезла. Проверь скобки, умник хуев.".to_string(),
+            TokenKind::RBracket => "Лишняя ']'. Ты массив уже закрыл, не еби мозги.".to_string(),
+            _ => "Перепроверь синтаксис вокруг этого места, долбоёб.".to_string(),
+        }
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt> {
@@ -151,7 +175,11 @@ impl Parser {
             }
             TokenKind::Importiruy => {
                 self.bump();
-                let p = self.consume_ident("После ИМПОРТИРУЙ жду имя модуля")?;
+                let p = match self.peek_kind().clone() {
+                    TokenKind::String(s) => { self.bump(); s }
+                    TokenKind::Ident(_) => self.consume_ident("После ИМПОРТИРУЙ жду путь модуля")?,
+                    _ => return Err(FuckLangError::parse(self.peek().span.clone(), "После ИМПОРТИРУЙ жду строку-путь типа \"mod.fuck\" или имя модуля, долбоёб")),
+                };
                 self.eat_semi();
                 Ok(Stmt { kind: StmtKind::Import { path: p }, span })
             }
@@ -174,24 +202,23 @@ impl Parser {
                 let block = self.parse_block()?;
                 Ok(Stmt { kind: StmtKind::Block(block), span })
             }
-            TokenKind::Ident(_) => {
-                // assignment or expr stmt
-                if matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Assign)) {
-                    let name = self.consume_ident("")?;
-                    self.bump(); // =
+            _ => {
+                let expr = self.parse_expr()?;
+                // assignment: IDENT = expr  or  obj[index] = expr
+                if matches!(self.peek_kind(), TokenKind::Assign) {
+                    self.bump();
                     let value = self.parse_expr()?;
                     self.eat_semi();
-                    Ok(Stmt { kind: StmtKind::Assign { name, value }, span })
+                    match expr.kind {
+                        ExprKind::Ident(name) => Ok(Stmt { kind: StmtKind::Assign { name, value }, span }),
+                        ExprKind::Index { object, index } => Ok(Stmt { kind: StmtKind::IndexAssign { object: *object, index: *index, value }, span }),
+                        ExprKind::Member { object, field } => Ok(Stmt { kind: StmtKind::MemberAssign { object: *object, field, value }, span }),
+                        _ => Err(FuckLangError::parse(span, "Слева от '=' должна быть переменная, элемент массива или поле структуры, долбоёб")),
+                    }
                 } else {
-                    let expr = self.parse_expr()?;
                     self.eat_semi();
                     Ok(Stmt { kind: StmtKind::Expr(expr), span })
                 }
-            }
-            _ => {
-                let expr = self.parse_expr()?;
-                self.eat_semi();
-                Ok(Stmt { kind: StmtKind::Expr(expr), span })
             }
         }
     }
@@ -446,7 +473,8 @@ impl Parser {
         if matches!(self.peek_kind(), TokenKind::Vyzovi) {
             let span = self.peek().span.clone();
             self.bump();
-            let callee = self.consume_ident("После ВЫЗОВИ жду имя функции")?;
+            let callee_name = self.consume_ident("После ВЫЗОВИ жду имя функции")?;
+            let callee_span = self.prev().span.clone();
             self.consume(&TokenKind::LParen, "После имени функции жду '('")?;
             let mut args = Vec::new();
             if !matches!(self.peek_kind(), TokenKind::RParen) {
@@ -457,15 +485,14 @@ impl Parser {
                 }
             }
             self.consume(&TokenKind::RParen, "Жду ')' после аргументов")?;
-            return Ok(Expr { span, kind: ExprKind::Call { callee, args } });
+            let callee = Expr { span: callee_span, kind: ExprKind::Ident(callee_name) };
+            return Ok(Expr { span, kind: ExprKind::Call { callee: Box::new(callee), args } });
         }
 
         let mut expr = self.parse_primary()?;
-        // Direct call syntax: имя(...)
-        while matches!(self.peek_kind(), TokenKind::LParen) {
-            if let ExprKind::Ident(name) = &expr.kind {
-                let callee = name.clone();
-                let span = expr.span.clone();
+        loop {
+            if matches!(self.peek_kind(), TokenKind::LParen) {
+                let span = self.peek().span.clone();
                 self.bump(); // (
                 let mut args = Vec::new();
                 if !matches!(self.peek_kind(), TokenKind::RParen) {
@@ -476,10 +503,25 @@ impl Parser {
                     }
                 }
                 self.consume(&TokenKind::RParen, "Жду ')' после аргументов вызова")?;
-                expr = Expr { span, kind: ExprKind::Call { callee, args } };
-            } else {
-                break;
+                expr = Expr { span, kind: ExprKind::Call { callee: Box::new(expr), args } };
+                continue;
             }
+            if matches!(self.peek_kind(), TokenKind::LBracket) {
+                let span = self.peek().span.clone();
+                self.bump(); // [
+                let index = self.parse_expr()?;
+                self.consume(&TokenKind::RBracket, "Жду ']' после индекса")?;
+                expr = Expr { span, kind: ExprKind::Index { object: Box::new(expr), index: Box::new(index) } };
+                continue;
+            }
+            if matches!(self.peek_kind(), TokenKind::Dot) {
+                let span = self.peek().span.clone();
+                self.bump(); // .
+                let field = self.consume_ident("После '.' жду имя поля")?;
+                expr = Expr { span, kind: ExprKind::Member { object: Box::new(expr), field } };
+                continue;
+            }
+            break;
         }
         Ok(expr)
     }
@@ -502,7 +544,20 @@ impl Parser {
                 self.consume(&TokenKind::RParen, "Жду ')' после выражения")?;
                 Ok(Expr { span, kind: ExprKind::Grouping(Box::new(expr)) })
             }
-            _ => Err(FuckLangError::parse(span, format!("Ожидал выражение, а получил {:?}", tok.kind))),
+            TokenKind::LBracket => {
+                self.bump();
+                let mut items = Vec::new();
+                if !matches!(self.peek_kind(), TokenKind::RBracket) {
+                    loop {
+                        items.push(self.parse_expr()?);
+                        if !matches!(self.peek_kind(), TokenKind::Comma) { break; }
+                        self.bump();
+                    }
+                }
+                self.consume(&TokenKind::RBracket, "Жду ']' в конце массива")?;
+                Ok(Expr { span, kind: ExprKind::Array(items) })
+            }
+            _ => Err(FuckLangError::parse(span, format!("Ожидал выражение, а получил {:?}. {}", tok.kind, Self::friendly_hint(&tok.kind, None)))),
         }
     }
 }

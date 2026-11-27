@@ -1,6 +1,8 @@
-﻿use crate::ast::{BinaryOp, Expr, ExprKind, Literal, Program, Stmt, StmtKind, UnaryOp, ElseBranch};
+use crate::ast::{BinaryOp, Expr, ExprKind, Literal, Program, Stmt, StmtKind, UnaryOp, ElseBranch};
 use crate::error::{FuckLangError, Result, Span};
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::cell::RefCell;
 use std::fmt;
 use std::io::{self, Write};
 
@@ -11,6 +13,11 @@ pub enum Value {
     String(String),
     Bool(bool),
     Nil,
+    Array(Rc<RefCell<Vec<Value>>>),
+    StructDef { name: String, fields: Vec<String> },
+    StructInstance { name: String, fields: Rc<RefCell<HashMap<String, Value>>> },
+    EnumDef { name: String, variants: Vec<String> },
+    EnumVariant { enum_name: String, variant: String },
     Function { name: String, params: Vec<String>, body: Vec<Stmt> },
     Native(String),
 }
@@ -23,6 +30,11 @@ impl Value {
             Value::String(_) => "строка",
             Value::Bool(_) => "булево",
             Value::Nil => "нихуя",
+            Value::Array(_) => "массив",
+            Value::StructDef { .. } => "структура",
+            Value::StructInstance { .. } => "экземпляр_структуры",
+            Value::EnumDef { .. } => "перечисление",
+            Value::EnumVariant { .. } => "вариант_перечисления",
             Value::Function { .. } => "функция",
             Value::Native(_) => "нативная_функция",
         }
@@ -34,7 +46,8 @@ impl Value {
             Value::Int(n) => *n != 0,
             Value::Float(n) => *n != 0.0,
             Value::String(s) => !s.is_empty(),
-            Value::Function { .. } | Value::Native(_) => true,
+            Value::Array(a) => !a.borrow().is_empty(),
+            Value::StructDef { .. } | Value::StructInstance { .. } | Value::EnumDef { .. } | Value::EnumVariant { .. } | Value::Function { .. } | Value::Native(_) => true,
         }
     }
 }
@@ -50,6 +63,36 @@ impl fmt::Display for Value {
             Value::Bool(true) => write!(f, "ЕБАТЬ"),
             Value::Bool(false) => write!(f, "ХУЙ"),
             Value::Nil => write!(f, "НИХУЯ"),
+            Value::Array(items) => {
+                let items = items.borrow();
+                write!(f, "[")?;
+                for (i, v) in items.iter().enumerate() {
+                    if i > 0 { write!(f, ", ")?; }
+                    match v {
+                        Value::String(s) => write!(f, "\"{s}\"")?,
+                        other => write!(f, "{other}")?,
+                    }
+                }
+                write!(f, "]")
+            }
+            Value::StructDef { name, .. } => write!(f, "<структура {name}>"),
+            Value::StructInstance { name, fields } => {
+                write!(f, "{name}{{")?;
+                let fields = fields.borrow();
+                let mut keys: Vec<_> = fields.keys().cloned().collect();
+                keys.sort();
+                for (i, k) in keys.iter().enumerate() {
+                    if i > 0 { write!(f, ", ")?; }
+                    let v = fields.get(k).unwrap();
+                    match v {
+                        Value::String(s) => write!(f, "{k}: \"{s}\"")?,
+                        other => write!(f, "{k}: {other}")?,
+                    }
+                }
+                write!(f, "}}")
+            }
+            Value::EnumDef { name, .. } => write!(f, "<перечисление {name}>"),
+            Value::EnumVariant { enum_name, variant } => write!(f, "{enum_name}.{variant}"),
             Value::Function { name, .. } => write!(f, "<функция {name}>"),
             Value::Native(name) => write!(f, "<нативная {name}>"),
         }
@@ -103,20 +146,30 @@ enum Flow {
 
 pub struct Interpreter {
     env: Env,
+    base_dir: std::path::PathBuf,
 }
 
 impl Default for Interpreter { fn default() -> Self { Self::new() } }
 
 impl Interpreter {
     pub fn new() -> Self {
+        Self::with_base_dir(std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")))
+    }
+
+    pub fn with_base_dir(base_dir: std::path::PathBuf) -> Self {
         let mut env = Env::new();
         crate::stdlib::register(&mut EnvShim(&mut env));
-        Self { env }
+        Self { env, base_dir }
     }
 
     pub fn run(&mut self, program: &Program) -> Result<()> {
+        let mut loading = std::collections::HashSet::new();
+        self.run_with_loader(program, &mut loading)
+    }
+
+    pub fn run_with_loader(&mut self, program: &Program, loading: &mut std::collections::HashSet<std::path::PathBuf>) -> Result<()> {
         for stmt in &program.items {
-            match self.exec_stmt(stmt)? {
+            match self.exec_stmt(stmt, loading)? {
                 Flow::None => {}
                 Flow::Return(_) => return Err(FuckLangError::runtime(stmt.span.clone(), "ВЕРНИ вне функции — ты ебанулся?")),
                 Flow::Break => return Err(FuckLangError::runtime(stmt.span.clone(), "ПРЕРВИ вне цикла — куда прерывать-то, блядь?")),
@@ -127,15 +180,15 @@ impl Interpreter {
         Ok(())
     }
 
-    fn exec_block(&mut self, stmts: &[Stmt]) -> Result<Flow> {
+    fn exec_block(&mut self, stmts: &[Stmt], loading: &mut std::collections::HashSet<std::path::PathBuf>) -> Result<Flow> {
         for s in stmts {
-            let f = self.exec_stmt(s)?;
+            let f = self.exec_stmt(s, loading)?;
             match f { Flow::None => {} , other => return Ok(other) }
         }
         Ok(Flow::None)
     }
 
-    fn exec_stmt(&mut self, stmt: &Stmt) -> Result<Flow> {
+    fn exec_stmt(&mut self, stmt: &Stmt, loading: &mut std::collections::HashSet<std::path::PathBuf>) -> Result<Flow> {
         match &stmt.kind {
             StmtKind::VarDecl { name, value } => {
                 let v = self.eval_expr(value)?;
@@ -153,10 +206,41 @@ impl Interpreter {
                     return Err(FuckLangError::runtime(stmt.span.clone(), format!("Константу '{name}' трогать нельзя, она не твоя")));
                 }
                 if !self.env.assign(name, v.clone()) {
-                    // implicit declare in loose mode? No, be strict-ish: error.
                     return Err(FuckLangError::runtime(stmt.span.clone(), format!("Переменная '{name}' не объявлена. Сначала БЛЯТЬ {name} = ...")));
                 }
                 Ok(Flow::None)
+            }
+            StmtKind::IndexAssign { object, index, value } => {
+                let obj = self.eval_expr(object)?;
+                let idx = self.eval_expr(index)?;
+                let val = self.eval_expr(value)?;
+                match obj {
+                    Value::Array(arr) => {
+                        let i = Self::index_to_usize(&idx, &stmt.span)?;
+                        let mut arr = arr.borrow_mut();
+                        if i >= arr.len() {
+                            return Err(FuckLangError::runtime(stmt.span.clone(), format!("Индекс {i} вне массива, длина {}, долбоёб", arr.len())));
+                        }
+                        arr[i] = val;
+                        Ok(Flow::None)
+                    }
+                    other => Err(FuckLangError::runtime(stmt.span.clone(), format!("Индексация присваивания только для массивов, а у тебя {}", other.type_name()))),
+                }
+            }
+            StmtKind::MemberAssign { object, field, value } => {
+                let obj = self.eval_expr(object)?;
+                let val = self.eval_expr(value)?;
+                match obj {
+                    Value::StructInstance { name, fields } => {
+                        let mut fields = fields.borrow_mut();
+                        if !fields.contains_key(field) {
+                            return Err(FuckLangError::runtime(stmt.span.clone(), format!("У структуры '{name}' нет поля '{field}', не выдумывай хуету")));
+                        }
+                        fields.insert(field.clone(), val);
+                        Ok(Flow::None)
+                    }
+                    other => Err(FuckLangError::runtime(stmt.span.clone(), format!("Присваивание поля работает только для структур, а у тебя {}", other.type_name()))),
+                }
             }
             StmtKind::Delete(name) => {
                 if !self.env.delete(name) {
@@ -200,17 +284,17 @@ impl Interpreter {
             }
             StmtKind::If { cond, then_block, else_branch } => {
                 if self.eval_expr(cond)?.as_bool() {
-                    return self.exec_block(then_block);
+                    return self.exec_block(then_block, loading);
                 }
                 if let Some(eb) = else_branch {
-                    return self.exec_else(eb);
+                    return self.exec_else(eb, loading);
                 }
                 Ok(Flow::None)
             }
             StmtKind::While { cond, body } => {
                 loop {
                     if !self.eval_expr(cond)?.as_bool() { break; }
-                    match self.exec_block(body)? {
+                    match self.exec_block(body, loading)? {
                         Flow::None => {}
                         Flow::Break => break,
                         Flow::Continue => continue,
@@ -221,7 +305,7 @@ impl Interpreter {
             }
             StmtKind::DoUntil { body, cond } => {
                 loop {
-                    match self.exec_block(body)? {
+                    match self.exec_block(body, loading)? {
                         Flow::None => {}
                         Flow::Break => break,
                         Flow::Continue => {}
@@ -239,11 +323,12 @@ impl Interpreter {
                 let items: Vec<Value> = match itv {
                     Value::String(s) => s.chars().map(|c| Value::String(c.to_string())).collect(),
                     Value::Int(n) if n >= 0 => (0..n).map(Value::Int).collect(),
-                    other => return Err(FuckLangError::runtime(stmt.span.clone(), format!("ДЛЯ не умеет перебирать {}, дай строку или целое число", other.type_name()))),
+                    Value::Array(arr) => arr.borrow().clone(),
+                    other => return Err(FuckLangError::runtime(stmt.span.clone(), format!("ДЛЯ не умеет перебирать {}, дай строку, число или массив", other.type_name()))),
                 };
                 for item in items {
                     self.env.define(name.clone(), item);
-                    match self.exec_block(body)? {
+                    match self.exec_block(body, loading)? {
                         Flow::None => {}
                         Flow::Break => break,
                         Flow::Continue => continue,
@@ -263,16 +348,16 @@ impl Interpreter {
                 Ok(Flow::Return(v))
             }
             StmtKind::Try { body, catch_name, catch_body } => {
-                let result = self.exec_block(body);
+                let result = self.exec_block(body, loading);
                 match result {
                     Ok(Flow::Throw(v)) => {
                         if let Some(n) = catch_name { self.env.define(n.clone(), v); }
-                        self.exec_block(catch_body)
+                        self.exec_block(catch_body, loading)
                     }
                     Err(e @ FuckLangError::Runtime { .. }) => {
                         let msg = e.to_string();
                         if let Some(n) = catch_name { self.env.define(n.clone(), Value::String(msg)); }
-                        self.exec_block(catch_body)
+                        self.exec_block(catch_body, loading)
                     }
                     other => other,
                 }
@@ -286,22 +371,30 @@ impl Interpreter {
                 Err(FuckLangError::runtime(stmt.span.clone(), format!("ПАНИКА: {v}")))
             }
             StmtKind::Import { path } => {
-                Err(FuckLangError::runtime(stmt.span.clone(), format!("ИМПОРТИРУЙ '{path}' пока не реализован в MVP, потерпи")))
+                self.import_file(path, &stmt.span, loading)?;
+                Ok(Flow::None)
             }
-            StmtKind::Export { item } => self.exec_stmt(item),
-            StmtKind::StructDecl { name, .. } | StmtKind::EnumDecl { name, .. } | StmtKind::TypeAlias { name, .. } => {
-                // MVP: register as Nil placeholder so name exists
+            StmtKind::Export { item } => self.exec_stmt(item, loading),
+            StmtKind::StructDecl { name, fields } => {
+                self.env.define(name.clone(), Value::StructDef { name: name.clone(), fields: fields.clone() });
+                Ok(Flow::None)
+            }
+            StmtKind::EnumDecl { name, variants } => {
+                self.env.define(name.clone(), Value::EnumDef { name: name.clone(), variants: variants.clone() });
+                Ok(Flow::None)
+            }
+            StmtKind::TypeAlias { name, .. } => {
                 self.env.define(name.clone(), Value::Nil);
                 Ok(Flow::None)
             }
-            StmtKind::Block(stmts) => self.exec_block(stmts),
+            StmtKind::Block(stmts) => self.exec_block(stmts, loading),
         }
     }
 
-    fn exec_else(&mut self, eb: &ElseBranch) -> Result<Flow> {
+    fn exec_else(&mut self, eb: &ElseBranch, loading: &mut std::collections::HashSet<std::path::PathBuf>) -> Result<Flow> {
         match eb {
-            ElseBranch::Else(stmts) => self.exec_block(stmts),
-            ElseBranch::ElseIf(stmt) => self.exec_stmt(stmt),
+            ElseBranch::Else(stmts) => self.exec_block(stmts, loading),
+            ElseBranch::ElseIf(stmt) => self.exec_stmt(stmt, loading),
         }
     }
 
@@ -318,6 +411,45 @@ impl Interpreter {
                 FuckLangError::runtime(expr.span.clone(), format!("Переменная '{name}' не найдена. Ты её вообще объявлял, умник?"))
             }),
             ExprKind::Grouping(inner) => self.eval_expr(inner),
+            ExprKind::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for it in items { out.push(self.eval_expr(it)?); }
+                Ok(Value::Array(Rc::new(RefCell::new(out))))
+            }
+            ExprKind::Index { object, index } => {
+                let obj = self.eval_expr(object)?;
+                let idx = self.eval_expr(index)?;
+                match obj {
+                    Value::Array(arr) => {
+                        let i = Self::index_to_usize(&idx, &expr.span)?;
+                        let arr = arr.borrow();
+                        arr.get(i).cloned().ok_or_else(|| FuckLangError::runtime(expr.span.clone(), format!("Индекс {i} вне массива, длина {}, долбоёб", arr.len())))
+                    }
+                    Value::String(s) => {
+                        let i = Self::index_to_usize(&idx, &expr.span)?;
+                        let ch = s.chars().nth(i).ok_or_else(|| FuckLangError::runtime(expr.span.clone(), format!("Индекс {i} вне строки, длина {}, долбоёб", s.chars().count())))?;
+                        Ok(Value::String(ch.to_string()))
+                    }
+                    other => Err(FuckLangError::runtime(expr.span.clone(), format!("Индексация не работает для {}, нужен массив или строка", other.type_name()))),
+                }
+            }
+            ExprKind::Member { object, field } => {
+                let obj = self.eval_expr(object)?;
+                match obj {
+                    Value::StructInstance { name, fields } => {
+                        let fields = fields.borrow();
+                        fields.get(field).cloned().ok_or_else(|| FuckLangError::runtime(expr.span.clone(), format!("У структуры '{name}' нет поля '{field}', долбоёб")))
+                    }
+                    Value::EnumDef { name, variants } => {
+                        if variants.iter().any(|v| v == field) {
+                            Ok(Value::EnumVariant { enum_name: name, variant: field.clone() })
+                        } else {
+                            Err(FuckLangError::runtime(expr.span.clone(), format!("У перечисления '{name}' нет варианта '{field}', не выдумывай")))
+                        }
+                    }
+                    other => Err(FuckLangError::runtime(expr.span.clone(), format!("Доступ через '.' не работает для {}, это не структура и не перечисление", other.type_name()))),
+                }
+            }
             ExprKind::Unary { op, expr: inner } => {
                 let v = self.eval_expr(inner)?;
                 match op {
@@ -330,7 +462,7 @@ impl Interpreter {
                 }
             }
             ExprKind::Binary { left, op, right } => self.eval_binary(expr.span.clone(), left, op, right),
-            ExprKind::Call { callee, args } => self.eval_call(expr.span.clone(), callee, args),
+            ExprKind::Call { callee, args } => self.eval_call_expr(expr.span.clone(), callee, args),
         }
     }
 
@@ -378,28 +510,33 @@ impl Interpreter {
         }
     }
 
-    fn eval_call(&mut self, span: Span, callee: &str, args: &[Expr]) -> Result<Value> {
-        // evaluate args first
+    fn eval_call_expr(&mut self, span: Span, callee: &Expr, args: &[Expr]) -> Result<Value> {
         let mut argv = Vec::with_capacity(args.len());
         for a in args { argv.push(self.eval_expr(a)?); }
 
-        // native
-        if let Some(res) = crate::stdlib::call_native(callee, &argv, &span)? { return Ok(res); }
+        if let ExprKind::Ident(name) = &callee.kind {
+            if let Some(res) = crate::stdlib::call_native(name, &argv, &span)? { return Ok(res); }
+            let func = self.env.get(name).ok_or_else(|| {
+                FuckLangError::runtime(span.clone(), format!("Функция '{name}' не найдена. Её нет, блядь."))
+            })?;
+            return self.call_value(func, argv, span, Some(name));
+        }
 
-        let func = self.env.get(callee).ok_or_else(|| {
-            FuckLangError::runtime(span.clone(), format!("Функция '{callee}' не найдена. Её нет, блядь."))
-        })?;
+        let func = self.eval_expr(callee)?;
+        self.call_value(func, argv, span, None)
+    }
+
+    fn call_value(&mut self, func: Value, argv: Vec<Value>, span: Span, name_hint: Option<&str>) -> Result<Value> {
         match func {
-            Value::Function { params, body, .. } => {
+            Value::Function { name, params, body } => {
                 if params.len() != argv.len() {
-                    return Err(FuckLangError::runtime(span, format!("Функция '{callee}' ждёт {} арг., а ты дал {}", params.len(), argv.len())));
+                    return Err(FuckLangError::runtime(span, format!("Функция '{name}' ждёт {} арг., а ты дал {}", params.len(), argv.len())));
                 }
-                // new env with closure-less lexical parent = current globals? Simple: chain to current env
                 let parent = std::mem::replace(&mut self.env, Env::new());
                 self.env = Env::with_parent(parent);
                 for (p, v) in params.iter().zip(argv.into_iter()) { self.env.define(p.clone(), v); }
-                let flow = self.exec_block(&body)?;
-                // restore
+                let mut loading = std::collections::HashSet::new();
+                let flow = self.exec_block(&body, &mut loading)?;
                 let child = std::mem::replace(&mut self.env, Env::new());
                 self.env = *child.parent.unwrap();
                 match flow {
@@ -410,12 +547,22 @@ impl Interpreter {
                     Flow::Throw(v) => Err(FuckLangError::runtime(span, format!("Непойманный ПРОВАЛ: {v}"))),
                 }
             }
+            Value::StructDef { name, fields } => {
+                if !argv.is_empty() {
+                    return Err(FuckLangError::runtime(span, format!("Конструктор структуры '{name}' не принимает аргументы, пиши {name}() и потом ставь поля через точку")));
+                }
+                let mut map = HashMap::new();
+                for f in fields { map.insert(f, Value::Nil); }
+                Ok(Value::StructInstance { name, fields: Rc::new(RefCell::new(map)) })
+            }
             Value::Native(name) => {
-                // should have been handled above, but just in case
                 if let Some(res) = crate::stdlib::call_native(&name, &argv, &span)? { Ok(res) }
                 else { Err(FuckLangError::runtime(span, format!("Нативная '{name}' потерялась"))) }
             }
-            _ => Err(FuckLangError::runtime(span, format!("'{callee}' — это {}, а не функция", func.type_name()))),
+            other => {
+                let label = name_hint.unwrap_or("<выражение>");
+                Err(FuckLangError::runtime(span, format!("'{label}' — это {}, а не функция, долбоёб", other.type_name())))
+            }
         }
     }
 }
@@ -458,7 +605,48 @@ fn values_equal(a: &Value, b: &Value) -> bool {
         (Value::String(a), Value::String(b)) => a==b,
         (Value::Bool(a), Value::Bool(b)) => a==b,
         (Value::Nil, Value::Nil) => true,
+        (Value::Array(a), Value::Array(b)) => {
+            let a = a.borrow();
+            let b = b.borrow();
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(x,y)| values_equal(x,y))
+        }
+        (Value::EnumVariant { enum_name: ea, variant: va }, Value::EnumVariant { enum_name: eb, variant: vb }) => ea == eb && va == vb,
         _ => false,
+    }
+}
+
+impl Interpreter {
+    fn index_to_usize(v: &Value, span: &Span) -> Result<usize> {
+        match v {
+            Value::Int(n) if *n >= 0 => Ok(*n as usize),
+            Value::Int(n) => Err(FuckLangError::runtime(span.clone(), format!("Индекс не может быть отрицательным: {n}"))),
+            other => Err(FuckLangError::runtime(span.clone(), format!("Индекс должен быть целым числом, а не {}", other.type_name()))),
+        }
+    }
+
+    fn import_file(&mut self, path: &str, span: &Span, loading: &mut std::collections::HashSet<std::path::PathBuf>) -> Result<()> {
+        let mut target = self.base_dir.join(path);
+        if target.extension().is_none() {
+            target.set_extension("fuck");
+        }
+        let canonical = std::fs::canonicalize(&target).unwrap_or(target.clone());
+        if loading.contains(&canonical) {
+            return Err(FuckLangError::runtime(span.clone(), format!("Циклический ИМПОРТИРУЙ '{path}' — сам себя ебёшь по кругу?")));
+        }
+        let source = std::fs::read_to_string(&canonical).map_err(|e| FuckLangError::runtime(span.clone(), format!("Не смог импортировать '{path}': {e}")))?;
+        let name = canonical.to_string_lossy().to_string();
+        let lexer = crate::lexer::Lexer::new(&name, &source);
+        let tokens = lexer.tokenize()?;
+        let mut parser = crate::parser::Parser::new(&name, tokens);
+        let program = parser.parse_program()?;
+
+        let old_base = self.base_dir.clone();
+        self.base_dir = canonical.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+        loading.insert(canonical.clone());
+        let res = self.run_with_loader(&program, loading);
+        loading.remove(&canonical);
+        self.base_dir = old_base;
+        res
     }
 }
 

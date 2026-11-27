@@ -21,8 +21,7 @@ fn main() -> ExitCode {
     } else if let Some(file) = args.file {
         fucklang::cli::run_file(&file)
     } else {
-        eprintln!("Бля, дай файл или -e \"код\". Нечего выполнять.");
-        return ExitCode::from(2);
+        fucklang::cli::repl()
     };
 
     match result {
