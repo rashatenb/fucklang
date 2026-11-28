@@ -217,3 +217,35 @@ fn blyadstvo_throws() {
     "#;
     assert_eq!(run_ok(src), "ok");
 }
+
+#[test]
+fn file_io_works() {
+    let dir = std::env::temp_dir().join(format!("fucklang_fileio_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("t.txt");
+    let path_s = path.to_string_lossy().replace('\\', "/");
+    let src = format!(r#"
+        БЛЯТЬ п = "{path_s}";
+        запиши(п, "хуй");
+        допиши(п, "ня");
+        БЛЯТЬ т = прочитай(п);
+        БЛЯТЬ есть = файл_есть(п);
+        удали_файл(п);
+        БЛЯТЬ нет = файл_есть(п);
+        ЕСЛИ (т == "хуйня" && есть && !нет) {{ ВЫВЕДИ("ok"); }} ИНАЧЕ {{ ВЫВЕДИ(т); }}
+    "#);
+    let res = run_ok(&src);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(res, "ok");
+}
+
+#[test]
+fn realtime_stdlib_works() {
+    let src = r#"
+        БЛЯТЬ t = время_мс();
+        спи(0);
+        БЛЯТЬ t2 = время_мс();
+        ЕСЛИ (t2 >= t) { ВЫВЕДИ("ok"); } ИНАЧЕ { ВЫВЕДИ("bad"); }
+    "#;
+    assert_eq!(run_ok(src), "ok");
+}

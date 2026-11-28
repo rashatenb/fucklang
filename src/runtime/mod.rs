@@ -459,7 +459,7 @@ impl Interpreter {
 
     fn call_value(&mut self, func: Value, argv: Vec<Value>, span: Span, name_hint: Option<&str>) -> Result<Value> {
         match func {
-            Value::Function { name, params, body, is_async, is_macro } => {
+            Value::Function { name, params, body, is_async, is_macro: _ } => {
                 if params.len() != argv.len() { return Err(FuckLangError::runtime(span, format!("Функция '{name}' ждёт {} арг., а ты дал {}", params.len(), argv.len()))); }
                 let parent = std::mem::replace(&mut self.env, Env::new());
                 self.env = Env::with_parent(parent);
@@ -592,15 +592,24 @@ fn substitute_stmt(stmt: &Stmt, subst: &std::collections::HashMap<String, Expr>)
     let kind = match &stmt.kind {
         StmtKind::VarDecl { name, value } => StmtKind::VarDecl { name: name.clone(), value: substitute_expr(value, subst) },
         StmtKind::ConstDecl { name, value } => StmtKind::ConstDecl { name: name.clone(), value: substitute_expr(value, subst) },
-        StmtKind::Assign { name, value } => StmtKind::Assign { name: name.clone(), value: substitute_expr(value, subst) },
+        StmtKind::Assign { name, value } => {
+            let new_name = if let Some(Expr { kind: ExprKind::Ident(repl), .. }) = subst.get(name) { repl.clone() } else { name.clone() };
+            StmtKind::Assign { name: new_name, value: substitute_expr(value, subst) }
+        }
         StmtKind::IndexAssign { object, index, value } => StmtKind::IndexAssign { object: substitute_expr(object, subst), index: substitute_expr(index, subst), value: substitute_expr(value, subst) },
         StmtKind::MemberAssign { object, field, value } => StmtKind::MemberAssign { object: substitute_expr(object, subst), field: field.clone(), value: substitute_expr(value, subst) },
-        StmtKind::Delete(n) => StmtKind::Delete(n.clone()),
+        StmtKind::Delete(n) => {
+            let new_name = if let Some(Expr { kind: ExprKind::Ident(repl), .. }) = subst.get(n) { repl.clone() } else { n.clone() };
+            StmtKind::Delete(new_name)
+        }
         StmtKind::Expr(e) => StmtKind::Expr(substitute_expr(e, subst)),
         StmtKind::Print(e) => StmtKind::Print(substitute_expr(e, subst)),
         StmtKind::Show(e) => StmtKind::Show(substitute_expr(e, subst)),
         StmtKind::Printf { format, args } => StmtKind::Printf { format: substitute_expr(format, subst), args: args.iter().map(|a| substitute_expr(a, subst)).collect() },
-        StmtKind::Ask { name, prompt } => StmtKind::Ask { name: name.clone(), prompt: prompt.as_ref().map(|p| substitute_expr(p, subst)) },
+        StmtKind::Ask { name, prompt } => {
+            let new_name = if let Some(Expr { kind: ExprKind::Ident(repl), .. }) = subst.get(name) { repl.clone() } else { name.clone() };
+            StmtKind::Ask { name: new_name, prompt: prompt.as_ref().map(|p| substitute_expr(p, subst)) }
+        }
         StmtKind::If { cond, then_block, else_branch } => StmtKind::If { cond: substitute_expr(cond, subst), then_block: substitute_stmts(then_block, subst), else_branch: else_branch.as_ref().map(|eb| substitute_else(eb, subst)) },
         StmtKind::While { cond, body } => StmtKind::While { cond: substitute_expr(cond, subst), body: substitute_stmts(body, subst) },
         StmtKind::DoUntil { body, cond } => StmtKind::DoUntil { body: substitute_stmts(body, subst), cond: substitute_expr(cond, subst) },

@@ -2,13 +2,19 @@ use crate::error::{FuckLangError, Result, Span};
 use crate::runtime::Value;
 use std::rc::Rc;
 use std::cell::RefCell;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::io::{self, Write};
 
 pub fn register(env: &mut crate::runtime::EnvShim<'_>) {
     for n in [
         "длина","тип","строка","число","пихни","выпихни","верх","низ","обрежь","есть",
         "замени","раздели","соедини","подстрока","модуль","меньше","больше","корень","степень","округли","диапазон",
-        "голова","хвост","срез","вставь","индекс","разверни","пусто","сортируй","добавь","к_строке","поля","варианты","выйди","ВЫЙДИ","пошёл_на","ПОШЁЛ_НА","сука","на",
-        "мат","крик","ору","заебись","хуета","базар","случай","рандом","пиздато","ахуенно"
+        "голова","хвост","срез","вставь","индекс","разверни","пусто","сортируй","добавь","к_строке","поля","варианты",
+        "прочитай","запиши","допиши","файл_есть","удали_файл",
+        "мат","крик","ору","базар","заебись","пиздато","ахуенно","хуета","случай","рандом",
+        "выйди","ВЫЙДИ","пошёл_на","ПОШЁЛ_НА","сука","на",
+        "спи","очисти","время_мс"
     ] {
         env.define(n, Value::Native(n.into()));
     }
@@ -283,6 +289,59 @@ pub fn call_native(name: &str, args: &[Value], span: &Span) -> Result<Option<Val
             } else {
                 return Err(FuckLangError::runtime(span.clone(), "случай() ждёт 1 или 2 аргумента, еблан".to_string()));
             }
+        }
+        "прочитай" => {
+            check_arity(name, args, 1, span)?;
+            let path = str_arg(name, &args[0], span)?;
+            let text = std::fs::read_to_string(&path).map_err(|e| FuckLangError::runtime(span.clone(), format!("Не смог прочитать файл '{}': {e}. пиздец ты еблан блять", path)))?;
+            Value::String(text)
+        }
+        "запиши" => {
+            check_arity(name, args, 2, span)?;
+            let path = str_arg(name, &args[0], span)?;
+            let text = str_arg(name, &args[1], span)?;
+            std::fs::write(&path, text).map_err(|e| FuckLangError::runtime(span.clone(), format!("Не смог записать файл '{}': {e}. пиздец ты еблан блять", path)))?;
+            Value::Nil
+        }
+        "допиши" => {
+            check_arity(name, args, 2, span)?;
+            let path = str_arg(name, &args[0], span)?;
+            let text = str_arg(name, &args[1], span)?;
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)
+                .map_err(|e| FuckLangError::runtime(span.clone(), format!("Не смог открыть файл '{}': {e}. пиздец ты еблан блять", path)))?;
+            f.write_all(text.as_bytes()).map_err(|e| FuckLangError::runtime(span.clone(), format!("Не смог дописать в '{}': {e}. пиздец ты еблан блять", path)))?;
+            Value::Nil
+        }
+        "файл_есть" => {
+            check_arity(name, args, 1, span)?;
+            let path = str_arg(name, &args[0], span)?;
+            Value::Bool(std::path::Path::new(&path).exists())
+        }
+        "удали_файл" => {
+            check_arity(name, args, 1, span)?;
+            let path = str_arg(name, &args[0], span)?;
+            std::fs::remove_file(&path).map_err(|e| FuckLangError::runtime(span.clone(), format!("Не смог удалить файл '{}': {e}. пиздец ты еблан блять", path)))?;
+            Value::Nil
+        }
+        "спи" => {
+            check_arity(name, args, 1, span)?;
+            let ms = int_arg(name, &args[0], span)?;
+            if ms < 0 { return Err(FuckLangError::runtime(span.clone(), "спи() не принимает отрицательное время, долбоёб".to_string())); }
+            thread::sleep(Duration::from_millis(ms as u64));
+            Value::Nil
+        }
+        "очисти" => {
+            check_arity(name, args, 0, span)?;
+            print!("\x1b[2J\x1b[H");
+            io::stdout().flush().ok();
+            Value::Nil
+        }
+        "время_мс" => {
+            check_arity(name, args, 0, span)?;
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)
+                .map_err(|e| FuckLangError::runtime(span.clone(), format!("время_мс() сломалось: {e}")))?;
+            Value::Int(now.as_millis() as i64)
         }
         _ => return Ok(None),
     };

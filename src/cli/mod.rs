@@ -1,4 +1,4 @@
-﻿use std::collections::HashSet;
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ pub fn run_source(name: &str, source: &str) -> Result<()> {
 }
 
 pub fn repl() -> Result<()> {
-    println!("FuckLang REPL. Пиши код, 'выйди'/'exit' чтобы свалить, 'сброс'/'reset' чтобы очистить мозги. Пустая строка в многострочном вводе — выполнить.");
+    println!("FuckLang REPL. Пиши 'съебись'/'exit' чтобы свалить, 'ресет'/'reset' чтобы обнулить мозги. Введи строку с незакрытым блоком - допишешь.");
     let mut interp = Interpreter::new();
     let mut loading = HashSet::new();
     let mut line_no = 0usize;
@@ -44,14 +44,14 @@ pub fn repl() -> Result<()> {
         io::stdout().flush().ok();
         let mut line = String::new();
         let read = io::stdin().read_line(&mut line).map_err(|e| FuckLangError::io(PathBuf::from("<repl>"), e.to_string()))?;
-        if read == 0 { println!("\nПошёл нахуй, REPL закрыт."); break; }
+        if read == 0 { println!("\nВвод кончился, REPL съебался."); break; }
         let trimmed_end = line.trim_end_matches(['\r','\n']);
 
         if buffer.is_empty() {
             let cmd = trimmed_end.trim();
             if cmd.is_empty() { continue; }
-            if cmd == "выйди" || cmd == "exit" || cmd == "quit" { println!("Съебался красиво."); break; }
-            if cmd == "сброс" || cmd == "reset" { interp = Interpreter::new(); loading.clear(); println!("Сбросил всё, как будто ничего не было, блядь."); continue; }
+            if cmd == "съебись" || cmd == "exit" || cmd == "quit" { println!("Съебываю красиво."); break; }
+            if cmd == "ресет" || cmd == "reset" { interp = Interpreter::new(); loading.clear(); println!("Обнулил всё, как будто ничего не было, блядь."); continue; }
         } else if trimmed_end.trim().is_empty() {
             let src = std::mem::take(&mut buffer);
             line_no += 1;
