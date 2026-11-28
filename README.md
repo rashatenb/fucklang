@@ -6,16 +6,15 @@
 
 ## Быстрый старт
 
-```powershell
-# из папки проекта
-$env:CARGO_TARGET_DIR='C:\Users\User\AppData\Local\Temp\opencode\fucklang-target'
-cargo run --manifest-path .\Cargo.toml -- examples/hello.fuck
+```bash
+# запуск файла
+cargo run -- examples/hello.fuck
 
-# выполнить строку
-cargo run --manifest-path .\Cargo.toml -- -e "БЛЯТЬ x = 2 + 2; ВЫВЕДИ(x);"
+# выполнить код из строки
+cargo run -- -e 'БЛЯТЬ x = 2 + 2; ВЫВЕДИ(x);'
 
 # REPL
-cargo run --manifest-path .\Cargo.toml
+cargo run
 ```
 
 ## Что работает
