@@ -8,7 +8,7 @@ Pragmatic grammar sketch for the current implementation.
 - Comments: `// ...`, `# ...`, `/* ... */`.
 - Identifiers: Unicode alphabetic or `_`, followed by Unicode alphanumeric or `_`.
 - Keywords are reserved.
-- Literals: integers, floats, strings (`"..."` escapes `\n \r \t \\ \" \0`), booleans `ЕБАТЬ`/`ХУЙ`, nil `НИХУЯ`/`ХУЙНЯ`, `ДОХУЯ` (big int constant).
+- Literals: integers, floats, strings (`"..."` escapes `\n \r \t \\ \" \0`), booleans `ЕБАТЬ`/`ХУЙ`/`ЗАЕБИСЬ`/`ПИЗДАТО`/`ОХУЕННО`/`СУКА`/`ГОВНО`/`НА`, nil `НИХУЯ`/`ХУЙНЯ`/`ПОХУЙ`, `ДОХУЯ` (big int constant, `i64::MAX`).
 
 ## Statements
 ```ebnf
@@ -23,7 +23,7 @@ statement    = var_decl | const_decl | assign_or_expr | delete_stmt
 
 var_decl     = "БЛЯТЬ" IDENT "=" expr [ ";" ] ;
 const_decl   = "КОНСТАНТА" IDENT "=" expr [ ";" ] ;
-delete_stmt  = "НАХУЙ" IDENT [ ";" ] ;
+delete_stmt  = ("НАХУЙ" | "ОТЁБАТЬ") IDENT [ ";" ] ;
 print_stmt   = "ВЫВЕДИ" "(" expr ")" [ ";" ] ;
 show_stmt    = "ПОКАЖИ" "(" expr ")" [ ";" ] ;
 printf_stmt  = "НАПЕЧАТАЙ" "(" expr { "," expr } ")" [ ";" ] ;
@@ -32,13 +32,13 @@ if_stmt      = "ЕСЛИ" "(" expr ")" [ "ПОШЛО" ] block [ ("ИНАЧЕ" | 
 while_stmt   = "ПОКА" "(" expr ")" block ;
 do_until_stmt= "ДОЕБИСЬ" block "ПОКА" "(" expr ")" [ ";" ] ;
 for_stmt     = "ДЛЯ" "(" IDENT ":" expr ")" block ;
-break_stmt   = "ПРЕРВИ" [ ";" ] ;
+break_stmt   = ("ПРЕРВИ" | "ЗАЕБАЛО") [ ";" ] ;
 continue_stmt= "ПРОДОЛЖАЙ" [ ";" ] ;
-func_decl    = "ФУНКЦИЯ" IDENT "(" [ IDENT { "," IDENT } ] ")" block ;
+func_decl    = [ "АСИНХРОННО" ] ("ФУНКЦИЯ" | "МАКРОС") IDENT "(" [ IDENT { "," IDENT } ] ")" block ;
 return_stmt  = "ВЕРНИ" [ expr ] [ ";" ] ;
 try_stmt     = "ПОПРОБУЙ" block ("ОШИБКА" | "ПОЙМАЛ") [ "(" IDENT ")" ] block ;
-throw_stmt   = "ПРОВАЛ" expr [ ";" ] ;
-panic_stmt   = ("ПАНИКА" | "ПИЗДЕЦ") "(" expr ")" [ ";" ] ;
+throw_stmt   = ("ПРОВАЛ" | "БЛЯДСТВО") expr [ ";" ] ;
+panic_stmt   = ("ПАНИКА" | "ПИЗДЕЦ" | "ЁБНУТЬ" | "ЕБАНЁШЬСЯ") "(" expr ")" [ ";" ] ;
 import_stmt  = "ИМПОРТИРУЙ" (STRING | IDENT) [ "КАК" IDENT ] [ ";" ] ;
 export_stmt  = "ЭКСПОРТИРУЙ" statement ;
 struct_decl  = "СТРУКТУРА" IDENT "{" { IDENT [ "," | ";" ] } "}" ;
@@ -57,16 +57,20 @@ equality     = cmp { ("==" | "!=") cmp } ;
 cmp          = term { ("<" | "<=" | ">" | ">=") term } ;
 term         = factor { ("+" | "-") factor } ;
 factor       = unary { ("*" | "/" | "%") unary } ;
-unary        = ("!" | "-") unary | call ;
-call         = "ВЫЗОВИ" IDENT "(" [ expr { "," expr } ] ")" | postfix ;
+unary        = ("!" | "-") unary | await ;
+await        = "ЖДИ" unary | call ;
+call         = "ВЫЗОВИ" IDENT { "." IDENT } "(" [ expr { "," expr } ] ")" | postfix ;
 postfix      = primary { "(" [ args ] ")" | "[" expr "]" | "." IDENT } ;
-primary      = INT | FLOAT | STRING | "ЕБАТЬ" | "ХУЙ" | "НИХУЯ" | "ХУЙНЯ" | "ДОХУЯ"
+primary      = INT | FLOAT | STRING | BOOL_LIT | NIL_LIT | "ДОХУЯ"
              | IDENT | "АРГУМЕНТЫ" | "(" expr ")" | "[" [ expr { "," expr } ] "]" ;
 ```
 
 ## Notes
 - `ДЛЯ (x: iter)` iterates: int `n` => `0..n`, string => chars, array => elements.
 - `ДОЕБИСЬ { ... } ПОКА (cond)` executes body, then repeats while `cond` is truthy.
+- Blocks `{}` create a new scope. `ДЛЯ` iterator is scoped to the loop.
 - `ИМПОРТИРУЙ "mod" КАК m` imports as module object; without `КАК` exports are injected into current scope.
-- `ДОХУЯ` is a big numeric constant (`i64::MAX`), `НИХУЯ` is nil.
+- `МАКРОС` is call-by-name: parameter identifiers in the macro body are substituted with argument AST nodes, and the expanded body executes in the caller scope. No hygiene.
+- `АСИНХРОННО ФУНКЦИЯ` returns a `фьючерс` (eager/sync execution). `ЖДИ` unwraps a future; on non-future it returns value as-is.
+- Integer arithmetic is checked; overflow produces a runtime error.
 - Errors are intentionally rude and may include `пиздец ты еблан блять`.

@@ -53,7 +53,8 @@ impl Parser {
         match self.peek_kind().clone() {
             TokenKind::Blyat => self.parse_var_decl(false),
             TokenKind::Konstanta => self.parse_var_decl(true),
-            TokenKind::Nakhuy => { self.bump(); let name = self.consume_ident("После НАХУЙ жду имя переменной")?; self.eat_semi(); Ok(Stmt { kind: StmtKind::Delete(name), span }) }
+            TokenKind::Nakhuy => { self.bump(); let name = self.consume_ident("После НАХУЙ/ОТЁБАТЬ жду имя переменной")?; self.eat_semi(); Ok(Stmt { kind: StmtKind::Delete(name), span }) }
+            TokenKind::Otyobat => { self.bump(); let name = self.consume_ident("После ОТЁБАТЬ жду имя переменной")?; self.eat_semi(); Ok(Stmt { kind: StmtKind::Delete(name), span }) }
             TokenKind::Vyvedi => { self.bump(); self.consume(&TokenKind::LParen, "После ВЫВЕДИ жду '('")?; let expr = self.parse_expr()?; self.consume(&TokenKind::RParen, "После аргумента ВЫВЕДИ жду ')'")?; self.eat_semi(); Ok(Stmt { kind: StmtKind::Print(expr), span }) }
             TokenKind::Pokazhi => { self.bump(); self.consume(&TokenKind::LParen, "После ПОКАЖИ жду '('")?; let expr = self.parse_expr()?; self.consume(&TokenKind::RParen, "После аргумента ПОКАЖИ жду ')'")?; self.eat_semi(); Ok(Stmt { kind: StmtKind::Show(expr), span }) }
             TokenKind::Napechatay => { self.bump(); self.consume(&TokenKind::LParen, "После НАПЕЧАТАЙ жду '('")?; let format = self.parse_expr()?; let mut args = Vec::new(); while matches!(self.peek_kind(), TokenKind::Comma) { self.bump(); args.push(self.parse_expr()?); } self.consume(&TokenKind::RParen, "После НАПЕЧАТАЙ жду ')'")?; self.eat_semi(); Ok(Stmt { kind: StmtKind::Printf { format, args }, span }) }
@@ -62,13 +63,31 @@ impl Parser {
             TokenKind::Poka => self.parse_while(),
             TokenKind::Doebis => self.parse_do_until(),
             TokenKind::Dlya => self.parse_for(),
-            TokenKind::Prervi => { self.bump(); self.eat_semi(); Ok(Stmt { kind: StmtKind::Break, span }) }
+            TokenKind::Prervi | TokenKind::Zaebalo => { self.bump(); self.eat_semi(); Ok(Stmt { kind: StmtKind::Break, span }) }
             TokenKind::Prodolzhay => { self.bump(); self.eat_semi(); Ok(Stmt { kind: StmtKind::Continue, span }) }
             TokenKind::Funktsiya => self.parse_func(),
+            TokenKind::Asinhronno => {
+                self.bump();
+                if matches!(self.peek_kind(), TokenKind::Funktsiya) {
+                    let mut stmt = self.parse_func()?;
+                    if let StmtKind::FuncDecl { is_async, .. } = &mut stmt.kind { *is_async = true; }
+                    Ok(stmt)
+                } else { Err(FuckLangError::parse(span, "После АСИНХРОННО жду ФУНКЦИЯ, долбоёб. Асинхронная хуйня без функции - это просто хуйня")) }
+            },
+            TokenKind::Makros => { self.bump(); // МАКРОС имя(...) { ... } - парсим как функцию, ебать
+                let name = self.consume_ident("После МАКРОС жду имя")?;
+                self.consume(&TokenKind::LParen, "После имени макроса жду '('")?;
+                let mut params = Vec::new();
+                if !matches!(self.peek_kind(), TokenKind::RParen) { loop { params.push(self.consume_ident("Жду имя параметра макроса")?); if !matches!(self.peek_kind(), TokenKind::Comma) { break; } self.bump(); } }
+                self.consume(&TokenKind::RParen, "После параметров макроса жду ')'")?;
+                let body = self.parse_block()?;
+                Ok(Stmt { kind: StmtKind::FuncDecl { name, params, body, is_async: false, is_macro: true }, span })
+            },
             TokenKind::Verni => { self.bump(); let val = if matches!(self.peek_kind(), TokenKind::Semicolon | TokenKind::RBrace) { None } else { Some(self.parse_expr()?) }; self.eat_semi(); Ok(Stmt { kind: StmtKind::Return(val), span }) }
             TokenKind::Poprobuy => self.parse_try(),
             TokenKind::Proval => { self.bump(); let expr = self.parse_expr()?; self.eat_semi(); Ok(Stmt { kind: StmtKind::Throw(expr), span }) }
-            TokenKind::Panika | TokenKind::Pizdec => { self.bump(); self.consume(&TokenKind::LParen, "После ПАНИКА/ПИЗДЕЦ жду '('")?; let expr = self.parse_expr()?; self.consume(&TokenKind::RParen, "После сообщения ПАНИКА жду ')'")?; self.eat_semi(); Ok(Stmt { kind: StmtKind::Panic(expr), span }) }
+            TokenKind::Blyadstvo => { self.bump(); let expr = self.parse_expr()?; self.eat_semi(); Ok(Stmt { kind: StmtKind::Throw(expr), span }) }
+            TokenKind::Panika | TokenKind::Pizdec | TokenKind::Yebnut | TokenKind::Yebaneshsya => { self.bump(); self.consume(&TokenKind::LParen, "После ПАНИКА/ПИЗДЕЦ/ЁБНУТЬ/ЕБАНЁШЬСЯ жду '('")?; let expr = self.parse_expr()?; self.consume(&TokenKind::RParen, "После сообщения жду ')'")?; self.eat_semi(); Ok(Stmt { kind: StmtKind::Panic(expr), span }) }
             TokenKind::Importiruy => {
                 self.bump();
                 let p = match self.peek_kind().clone() { TokenKind::String(s) => { self.bump(); s }, TokenKind::Ident(_) => self.consume_ident("После ИМПОРТИРУЙ жду путь модуля")?, _ => return Err(FuckLangError::parse(self.peek().span.clone(), "После ИМПОРТИРУЙ жду строку-путь типа \"mod.fuck\" или имя модуля, долбоёб")) };
@@ -158,7 +177,7 @@ impl Parser {
             loop { params.push(self.consume_ident("Жду имя параметра")?); if !matches!(self.peek_kind(), TokenKind::Comma) { break; } self.bump(); }
         }
         self.consume(&TokenKind::RParen, "После параметров жду ')'")?;
-        let body = self.parse_block()?; Ok(Stmt { kind: StmtKind::FuncDecl { name, params, body }, span })
+        let body = self.parse_block()?; Ok(Stmt { kind: StmtKind::FuncDecl { name, params, body, is_async: false, is_macro: false }, span })
     }
 
     fn parse_try(&mut self) -> Result<Stmt> {
@@ -199,16 +218,21 @@ impl Parser {
     fn parse_cmp(&mut self) -> Result<Expr> { let mut left=self.parse_term()?; loop { let op=match self.peek_kind(){TokenKind::Lt=>BinaryOp::Lt,TokenKind::LtEq=>BinaryOp::LtEq,TokenKind::Gt=>BinaryOp::Gt,TokenKind::GtEq=>BinaryOp::GtEq,_=>break}; let s=self.peek().span.clone(); self.bump(); let right=self.parse_term()?; left=Expr{span:s,kind:ExprKind::Binary{left:Box::new(left),op,right:Box::new(right)}}; } Ok(left) }
     fn parse_term(&mut self) -> Result<Expr> { let mut left=self.parse_factor()?; loop { let op=match self.peek_kind(){TokenKind::Plus=>BinaryOp::Add,TokenKind::Minus=>BinaryOp::Sub,_=>break}; let s=self.peek().span.clone(); self.bump(); let right=self.parse_factor()?; left=Expr{span:s,kind:ExprKind::Binary{left:Box::new(left),op,right:Box::new(right)}}; } Ok(left) }
     fn parse_factor(&mut self) -> Result<Expr> { let mut left=self.parse_unary()?; loop { let op=match self.peek_kind(){TokenKind::Star=>BinaryOp::Mul,TokenKind::Slash=>BinaryOp::Div,TokenKind::Percent=>BinaryOp::Mod,_=>break}; let s=self.peek().span.clone(); self.bump(); let right=self.parse_unary()?; left=Expr{span:s,kind:ExprKind::Binary{left:Box::new(left),op,right:Box::new(right)}}; } Ok(left) }
-    fn parse_unary(&mut self) -> Result<Expr> { match self.peek_kind() { TokenKind::Bang=>{let s=self.peek().span.clone(); self.bump(); let e=self.parse_unary()?; Ok(Expr{span:s,kind:ExprKind::Unary{op:UnaryOp::Not,expr:Box::new(e)}})} TokenKind::Minus=>{let s=self.peek().span.clone(); self.bump(); let e=self.parse_unary()?; Ok(Expr{span:s,kind:ExprKind::Unary{op:UnaryOp::Neg,expr:Box::new(e)}})} _=>self.parse_call() } }
+    fn parse_unary(&mut self) -> Result<Expr> { match self.peek_kind() { TokenKind::Bang=>{let s=self.peek().span.clone(); self.bump(); let e=self.parse_unary()?; Ok(Expr{span:s,kind:ExprKind::Unary{op:UnaryOp::Not,expr:Box::new(e)}})} TokenKind::Minus=>{let s=self.peek().span.clone(); self.bump(); let e=self.parse_unary()?; Ok(Expr{span:s,kind:ExprKind::Unary{op:UnaryOp::Neg,expr:Box::new(e)}})} TokenKind::Zhdi=>{let s=self.peek().span.clone(); self.bump(); let e=self.parse_unary()?; Ok(Expr{span:s,kind:ExprKind::Await(Box::new(e))})} _=>self.parse_call() } }
 
     fn parse_call(&mut self) -> Result<Expr> {
         if matches!(self.peek_kind(), TokenKind::Vyzovi) {
             let span=self.peek().span.clone(); self.bump();
             let callee_name=self.consume_ident("После ВЫЗОВИ жду имя функции")?; let callee_span=self.prev().span.clone();
+            let mut callee=Expr{span:callee_span,kind:ExprKind::Ident(callee_name)};
+            while matches!(self.peek_kind(), TokenKind::Dot) {
+                let ds=self.peek().span.clone(); self.bump();
+                let field=self.consume_ident("После '.' в ВЫЗОВИ жду имя")?;
+                callee=Expr{span:ds,kind:ExprKind::Member{object:Box::new(callee),field}};
+            }
             self.consume(&TokenKind::LParen, "После имени функции жду '('")?;
             let mut args=Vec::new(); if !matches!(self.peek_kind(), TokenKind::RParen) { loop { args.push(self.parse_expr()?); if !matches!(self.peek_kind(), TokenKind::Comma) { break; } self.bump(); } }
             self.consume(&TokenKind::RParen, "Жду ')' после аргументов")?;
-            let callee=Expr{span:callee_span,kind:ExprKind::Ident(callee_name)};
             return Ok(Expr{span,kind:ExprKind::Call{callee:Box::new(callee),args}});
         }
         let mut expr=self.parse_primary()?;
@@ -228,7 +252,17 @@ impl Parser {
             TokenKind::Float(v)=>{self.bump(); Ok(Expr{span,kind:ExprKind::Literal(Literal::Float(v))})}
             TokenKind::String(s)=>{self.bump(); Ok(Expr{span,kind:ExprKind::Literal(Literal::String(s))})}
             TokenKind::Ebat=>{self.bump(); Ok(Expr{span,kind:ExprKind::Literal(Literal::Bool(true))})}
+            TokenKind::ZaeBis=>{self.bump(); Ok(Expr{span,kind:ExprKind::Literal(Literal::Bool(true))})}
             TokenKind::Huy=>{self.bump(); Ok(Expr{span,kind:ExprKind::Literal(Literal::Bool(false))})}
+            TokenKind::Khuevo=>{self.bump(); Ok(Expr{span,kind:ExprKind::Literal(Literal::Bool(false))})}
+            TokenKind::Suka=>{self.bump(); Ok(Expr{span,kind:ExprKind::Literal(Literal::Bool(true))})}
+            TokenKind::Na=>{self.bump(); Ok(Expr{span,kind:ExprKind::Literal(Literal::Bool(false))})}
+            TokenKind::Pizdato=>{self.bump(); Ok(Expr{span,kind:ExprKind::Literal(Literal::Bool(true))})}
+            TokenKind::Ohuyenno=>{self.bump(); Ok(Expr{span,kind:ExprKind::Literal(Literal::Bool(true))})}
+            TokenKind::Govno=>{self.bump(); Ok(Expr{span,kind:ExprKind::Literal(Literal::Bool(false))})}
+            TokenKind::Pohuy=>{self.bump(); Ok(Expr{span,kind:ExprKind::Literal(Literal::Nil)})}
+            TokenKind::Vyyidi=>{self.bump(); Ok(Expr{span,kind:ExprKind::Ident("ВЫЙДИ".to_string())})}
+            TokenKind::Poshelyona=>{self.bump(); Ok(Expr{span,kind:ExprKind::Ident("ПОШЁЛ_НА".to_string())})}
             TokenKind::Nihuya=>{self.bump(); Ok(Expr{span,kind:ExprKind::Literal(Literal::Nil)})}
             TokenKind::Huynya=>{self.bump(); Ok(Expr{span,kind:ExprKind::Literal(Literal::Nil)})}
             TokenKind::Dohuya=>{self.bump(); Ok(Expr{span,kind:ExprKind::Ident("ДОХУЯ".to_string())})}

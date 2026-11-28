@@ -20,7 +20,8 @@ pub enum Value {
     EnumDef { name: String, variants: Vec<String> },
     EnumVariant { enum_name: String, variant: String },
     Module { name: String, exports: Rc<RefCell<HashMap<String, Value>>> },
-    Function { name: String, params: Vec<String>, body: Vec<Stmt> },
+    Function { name: String, params: Vec<String>, body: Vec<Stmt>, is_async: bool, is_macro: bool },
+    Future(Rc<RefCell<Value>>),
     Native(String),
 }
 
@@ -39,6 +40,7 @@ impl Value {
             Value::EnumVariant { .. } => "вариант_перечисления",
             Value::Module { .. } => "модуль",
             Value::Function { .. } => "функция",
+            Value::Future(_) => "фьючерс",
             Value::Native(_) => "нативная_функция",
         }
     }
@@ -90,6 +92,7 @@ impl fmt::Display for Value {
             Value::EnumVariant { enum_name, variant } => write!(f, "{enum_name}.{variant}"),
             Value::Module { name, .. } => write!(f, "<модуль {name}>"),
             Value::Function { name, .. } => write!(f, "<функция {name}>"),
+            Value::Future(v) => { let v=v.borrow(); write!(f, "<фьючерс {v}>") },
             Value::Native(name) => write!(f, "<нативная {name}>"),
         }
     }
@@ -170,6 +173,22 @@ impl Interpreter {
     }
 
     fn exec_block(&mut self, stmts: &[Stmt], loading: &mut HashSet<PathBuf>) -> Result<Flow> {
+        let parent = std::mem::replace(&mut self.env, Env::new());
+        self.env = Env::with_parent(parent);
+        let mut result = Ok(Flow::None);
+        for s in stmts {
+            match self.exec_stmt(s, loading) {
+                Ok(f) if matches!(f, Flow::None) => {}
+                Ok(f) => { result = Ok(f); break; }
+                Err(e) => { result = Err(e); break; }
+            }
+        }
+        let child = std::mem::replace(&mut self.env, Env::new());
+        self.env = *child.parent.unwrap();
+        result
+    }
+
+    fn exec_stmts_no_scope(&mut self, stmts: &[Stmt], loading: &mut HashSet<PathBuf>) -> Result<Flow> {
         for s in stmts { let f = self.exec_stmt(s, loading)?; if !matches!(f, Flow::None) { return Ok(f); } }
         Ok(Flow::None)
     }
@@ -258,14 +277,19 @@ impl Interpreter {
                     other => return Err(FuckLangError::runtime(stmt.span.clone(), format!("ДЛЯ не умеет перебирать {}, дай строку, число или массив, долбоёб", other.type_name()))),
                 };
                 for item in items {
+                    let parent = std::mem::replace(&mut self.env, Env::new());
+                    self.env = Env::with_parent(parent);
                     self.env.define(name.clone(), item);
-                    match self.exec_block(body, loading)? { Flow::None=>{}, Flow::Break=>break, Flow::Continue=>continue, other=>return Ok(other) }
+                    let flow = self.exec_stmts_no_scope(body, loading);
+                    let child = std::mem::replace(&mut self.env, Env::new());
+                    self.env = *child.parent.unwrap();
+                    match flow? { Flow::None=>{}, Flow::Break=>break, Flow::Continue=>continue, other=>return Ok(other) }
                 }
                 Ok(Flow::None)
             }
             StmtKind::Break => Ok(Flow::Break),
             StmtKind::Continue => Ok(Flow::Continue),
-            StmtKind::FuncDecl { name, params, body } => { self.env.define(name.clone(), Value::Function { name: name.clone(), params: params.clone(), body: body.clone() }); Ok(Flow::None) }
+            StmtKind::FuncDecl { name, params, body, is_async, is_macro } => { self.env.define(name.clone(), Value::Function { name: name.clone(), params: params.clone(), body: body.clone(), is_async: *is_async, is_macro: *is_macro }); Ok(Flow::None) }
             StmtKind::Return(opt) => { let v = if let Some(e) = opt { self.eval_expr(e)? } else { Value::Nil }; Ok(Flow::Return(v)) }
             StmtKind::Try { body, catch_name, catch_body } => {
                 let result = self.exec_block(body, loading);
@@ -311,7 +335,7 @@ impl Interpreter {
             ExprKind::Ident(name) => {
                 if name == "АРГУМЕНТЫ" { let args = self.call_args.last().cloned().unwrap_or_default(); return Ok(Value::Array(Rc::new(RefCell::new(args)))); }
                 if name == "ДОХУЯ" { return Ok(Value::Int(i64::MAX)); }
-                self.env.get(name).ok_or_else(|| FuckLangError::runtime(expr.span.clone(), format!("Переменная '{name}' не найдена. Ты её вообще объявлял, умник?")))
+                self.env.get(name).ok_or_else(|| FuckLangError::runtime(expr.span.clone(), format!("Переменная '{name}' не найдена. Ты её вообще объявлял, ебанутый умник? пиздец ты еблан блять")))
             }
             ExprKind::Grouping(inner) => self.eval_expr(inner),
             ExprKind::Array(items) => { let mut out=Vec::with_capacity(items.len()); for it in items { out.push(self.eval_expr(it)?); } Ok(Value::Array(Rc::new(RefCell::new(out)))) }
@@ -336,12 +360,19 @@ impl Interpreter {
             ExprKind::Unary { op, expr: inner } => {
                 let v = self.eval_expr(inner)?;
                 match op {
-                    UnaryOp::Neg => match v { Value::Int(n)=>Ok(Value::Int(-n)), Value::Float(n)=>Ok(Value::Float(-n)), _=>Err(FuckLangError::runtime(expr.span.clone(), format!("Унарный минус не для типа {}", v.type_name()))) },
+                    UnaryOp::Neg => match v { Value::Int(n)=>n.checked_neg().map(Value::Int).ok_or_else(|| FuckLangError::runtime(expr.span.clone(),"Переполнение на минусе, долбоёб: слишком дохуя")), Value::Float(n)=>Ok(Value::Float(-n)), _=>Err(FuckLangError::runtime(expr.span.clone(), format!("Унарный минус не для типа {}", v.type_name()))) },
                     UnaryOp::Not => Ok(Value::Bool(!v.as_bool())),
                 }
             }
             ExprKind::Binary { left, op, right } => self.eval_binary(expr.span.clone(), left, op, right),
             ExprKind::Call { callee, args } => self.eval_call_expr(expr.span.clone(), callee, args),
+            ExprKind::Await(inner) => {
+                let v = self.eval_expr(inner)?;
+                match v {
+                    Value::Future(f) => Ok(f.borrow().clone()),
+                    other => Ok(other),
+                }
+            }
         }
     }
 
@@ -351,7 +382,7 @@ impl Interpreter {
         let l=self.eval_expr(left)?; let r=self.eval_expr(right)?;
         match op {
             BinaryOp::Add => match (&l,&r) {
-                (Value::Int(a),Value::Int(b))=>Ok(Value::Int(a+b)),
+                (Value::Int(a),Value::Int(b))=>a.checked_add(*b).map(Value::Int).ok_or_else(|| FuckLangError::runtime(span.clone(),"Переполнение, блядь: число слишком большое, даже ДОХУЯ ахуел")),
                 (Value::Float(a),Value::Float(b))=>Ok(Value::Float(a+b)),
                 (Value::Int(a),Value::Float(b))=>Ok(Value::Float(*a as f64 + b)),
                 (Value::Float(a),Value::Int(b))=>Ok(Value::Float(a + *b as f64)),
@@ -360,21 +391,26 @@ impl Interpreter {
                 (a,Value::String(b))=>Ok(Value::String(format!("{a}{b}"))),
                 _=>Err(FuckLangError::runtime(span, format!("Нельзя сложить {} и {}", l.type_name(), r.type_name()))),
             },
-            BinaryOp::Sub => num_bin(span,&l,&r,|a,b|a-b,|a,b|a-b),
+            BinaryOp::Sub => int_or_float_bin(span,&l,&r,"-",i64::checked_sub,|a,b|a-b),
             BinaryOp::Mul => match (&l,&r) {
                 (Value::String(_s), Value::Int(_n)) | (Value::Int(_n), Value::String(_s)) => {
                     let (s, n) = if let Value::String(s)=&l { (s.clone(), match &r { Value::Int(n)=>*n, _=>0 }) } else { (match &r { Value::String(s)=>s.clone(), _=>String::new() }, match &l { Value::Int(n)=>*n, _=>0 }) };
                     if n < 0 { return Err(FuckLangError::runtime(span, "Умножать строку на отрицательное? Ты совсем еблан, блядь".to_string())); }
                     Ok(Value::String(s.repeat(n as usize)))
                 }
-                _ => num_bin(span,&l,&r,|a,b|a*b,|a,b|a*b),
+                _ => int_or_float_bin(span,&l,&r,"*",i64::checked_mul,|a,b|a*b),
             },
             BinaryOp::Div => match (&l,&r) {
                 (Value::Int(_),Value::Int(0)) => Err(FuckLangError::runtime(span,"Деление на ноль. Математику в школе учил, долбоёб? пиздец ты еблан блять")),
+                (Value::Int(a),Value::Int(b)) => a.checked_div(*b).map(Value::Int).ok_or_else(|| FuckLangError::runtime(span.clone(),"Переполнение при делении, блядь")),
                 (_, Value::Float(b)) if *b == 0.0 => Err(FuckLangError::runtime(span,"Деление на ноль. Даже с дробными - нет, долбоёб. пиздец ты еблан блять")),
-                _ => num_bin(span,&l,&r,|a,b|a/b,|a,b|a/b)
+                _ => int_or_float_bin(span,&l,&r,"/",i64::checked_div,|a,b|a/b)
             },
-            BinaryOp::Mod => match (&l,&r) { (Value::Int(_),Value::Int(0))=>Err(FuckLangError::runtime(span,"Модуль на ноль — хуйня идея")), (Value::Int(a),Value::Int(b))=>Ok(Value::Int(a%b)), _=>Err(FuckLangError::runtime(span, format!("% только для целых, а у тебя {} и {}", l.type_name(), r.type_name()))) },
+            BinaryOp::Mod => match (&l,&r) {
+                (Value::Int(_),Value::Int(0))=>Err(FuckLangError::runtime(span,"Модуль на ноль — хуйня идея")),
+                (Value::Int(a),Value::Int(b))=>a.checked_rem(*b).map(Value::Int).ok_or_else(|| FuckLangError::runtime(span.clone(),"Переполнение при % , блядь")),
+                _=>Err(FuckLangError::runtime(span, format!("% только для целых, а у тебя {} и {}", l.type_name(), r.type_name())))
+            },
             BinaryOp::Eq => Ok(Value::Bool(values_equal(&l,&r))),
             BinaryOp::NotEq => Ok(Value::Bool(!values_equal(&l,&r))),
             BinaryOp::Lt => cmp_bin(span,&l,&r,|a,b|a<b,|a,b|a<b),
@@ -386,19 +422,44 @@ impl Interpreter {
     }
 
     fn eval_call_expr(&mut self, span: Span, callee: &Expr, args: &[Expr]) -> Result<Value> {
-        let mut argv=Vec::with_capacity(args.len()); for a in args { argv.push(self.eval_expr(a)?); }
         if let ExprKind::Ident(name) = &callee.kind {
+            // natives first (they evaluate args normally)
+            let func_lookup = self.env.get(name);
+            if let Some(Value::Function { name: fn_name, params, body, is_async, is_macro: true }) = func_lookup.clone() {
+                return self.call_macro(fn_name, params, body, is_async, args, span);
+            }
+            let mut argv=Vec::with_capacity(args.len()); for a in args { argv.push(self.eval_expr(a)?); }
             if let Some(res) = crate::stdlib::call_native(name,&argv,&span)? { return Ok(res); }
-            let func = self.env.get(name).ok_or_else(|| FuckLangError::runtime(span.clone(), format!("Функция '{name}' не найдена. Её нет, блядь.")))?;
+            let func = func_lookup.ok_or_else(|| FuckLangError::runtime(span.clone(), format!("Функция '{name}' не найдена. Её нет, блядь.")))?;
             return self.call_value(func, argv, span, Some(name));
         }
         let func = self.eval_expr(callee)?;
+        if let Value::Function { name: fn_name, params, body, is_async, is_macro: true } = &func {
+            return self.call_macro(fn_name.clone(), params.clone(), body.clone(), *is_async, args, span);
+        }
+        let mut argv=Vec::with_capacity(args.len()); for a in args { argv.push(self.eval_expr(a)?); }
         self.call_value(func, argv, span, None)
+    }
+
+    fn call_macro(&mut self, name: String, params: Vec<String>, body: Vec<Stmt>, is_async: bool, args: &[Expr], span: Span) -> Result<Value> {
+        if params.len() != args.len() { return Err(FuckLangError::runtime(span, format!("Макрос '{name}' ждёт {} арг., а ты дал {}, долбоёб", params.len(), args.len()))); }
+        let mut subst: std::collections::HashMap<String, Expr> = std::collections::HashMap::new();
+        for (p, a) in params.iter().zip(args.iter()) { subst.insert(p.clone(), a.clone()); }
+        let expanded = substitute_stmts(&body, &subst);
+        let mut loading = HashSet::new();
+        let flow = self.exec_stmts_no_scope(&expanded, &mut loading)?;
+        let result = match flow {
+            Flow::Return(v)=>v, Flow::None=>Value::Nil,
+            Flow::Break=>return Err(FuckLangError::runtime(span,"ПРЕРВИ вылетел из макроса — хуёво написал")),
+            Flow::Continue=>return Err(FuckLangError::runtime(span,"ПРОДОЛЖАЙ вылетел из макроса — хуёво написал")),
+            Flow::Throw(v)=>return Err(FuckLangError::runtime(span, format!("Непойманный ПРОВАЛ: {v}"))),
+        };
+        if is_async { Ok(Value::Future(Rc::new(RefCell::new(result)))) } else { Ok(result) }
     }
 
     fn call_value(&mut self, func: Value, argv: Vec<Value>, span: Span, name_hint: Option<&str>) -> Result<Value> {
         match func {
-            Value::Function { name, params, body } => {
+            Value::Function { name, params, body, is_async, is_macro } => {
                 if params.len() != argv.len() { return Err(FuckLangError::runtime(span, format!("Функция '{name}' ждёт {} арг., а ты дал {}", params.len(), argv.len()))); }
                 let parent = std::mem::replace(&mut self.env, Env::new());
                 self.env = Env::with_parent(parent);
@@ -409,12 +470,13 @@ impl Interpreter {
                 self.call_args.pop();
                 let child = std::mem::replace(&mut self.env, Env::new());
                 self.env = *child.parent.unwrap();
-                match flow? {
+                let result = match flow? {
                     Flow::Return(v)=>Ok(v), Flow::None=>Ok(Value::Nil),
-                    Flow::Break=>Err(FuckLangError::runtime(span,"ПРЕРВИ вылетел из функции — хуёво написал")),
-                    Flow::Continue=>Err(FuckLangError::runtime(span,"ПРОДОЛЖАЙ вылетел из функции — хуёво написал")),
+                    Flow::Break=>Err(FuckLangError::runtime(span.clone(),"ПРЕРВИ вылетел из функции — хуёво написал")),
+                    Flow::Continue=>Err(FuckLangError::runtime(span.clone(),"ПРОДОЛЖАЙ вылетел из функции — хуёво написал")),
                     Flow::Throw(v)=>Err(FuckLangError::runtime(span, format!("Непойманный ПРОВАЛ: {v}"))),
-                }
+                }?;
+                if is_async { Ok(Value::Future(Rc::new(RefCell::new(result)))) } else { Ok(result) }
             }
             Value::StructDef { name, fields } => {
                 // allow constructor args in field order
@@ -432,9 +494,9 @@ impl Interpreter {
     }
 }
 
-fn num_bin(span: Span, l:&Value, r:&Value, ii:fn(i64,i64)->i64, ff:fn(f64,f64)->f64) -> Result<Value> {
+fn int_or_float_bin(span: Span, l:&Value, r:&Value, op:&str, ii:fn(i64,i64)->Option<i64>, ff:fn(f64,f64)->f64) -> Result<Value> {
     match (l,r) {
-        (Value::Int(a),Value::Int(b))=>Ok(Value::Int(ii(*a,*b))),
+        (Value::Int(a),Value::Int(b))=> ii(*a,*b).map(Value::Int).ok_or_else(|| FuckLangError::runtime(span, format!("Переполнение при '{op}', долбоёб: слишком дохуя"))),
         (Value::Float(a),Value::Float(b))=>Ok(Value::Float(ff(*a,*b))),
         (Value::Int(a),Value::Float(b))=>Ok(Value::Float(ff(*a as f64,*b))),
         (Value::Float(a),Value::Int(b))=>Ok(Value::Float(ff(*a,*b as f64))),
@@ -522,6 +584,67 @@ impl Interpreter {
     }
 }
 
+
+fn substitute_stmts(stmts: &[Stmt], subst: &std::collections::HashMap<String, Expr>) -> Vec<Stmt> {
+    stmts.iter().map(|s| substitute_stmt(s, subst)).collect()
+}
+fn substitute_stmt(stmt: &Stmt, subst: &std::collections::HashMap<String, Expr>) -> Stmt {
+    let kind = match &stmt.kind {
+        StmtKind::VarDecl { name, value } => StmtKind::VarDecl { name: name.clone(), value: substitute_expr(value, subst) },
+        StmtKind::ConstDecl { name, value } => StmtKind::ConstDecl { name: name.clone(), value: substitute_expr(value, subst) },
+        StmtKind::Assign { name, value } => StmtKind::Assign { name: name.clone(), value: substitute_expr(value, subst) },
+        StmtKind::IndexAssign { object, index, value } => StmtKind::IndexAssign { object: substitute_expr(object, subst), index: substitute_expr(index, subst), value: substitute_expr(value, subst) },
+        StmtKind::MemberAssign { object, field, value } => StmtKind::MemberAssign { object: substitute_expr(object, subst), field: field.clone(), value: substitute_expr(value, subst) },
+        StmtKind::Delete(n) => StmtKind::Delete(n.clone()),
+        StmtKind::Expr(e) => StmtKind::Expr(substitute_expr(e, subst)),
+        StmtKind::Print(e) => StmtKind::Print(substitute_expr(e, subst)),
+        StmtKind::Show(e) => StmtKind::Show(substitute_expr(e, subst)),
+        StmtKind::Printf { format, args } => StmtKind::Printf { format: substitute_expr(format, subst), args: args.iter().map(|a| substitute_expr(a, subst)).collect() },
+        StmtKind::Ask { name, prompt } => StmtKind::Ask { name: name.clone(), prompt: prompt.as_ref().map(|p| substitute_expr(p, subst)) },
+        StmtKind::If { cond, then_block, else_branch } => StmtKind::If { cond: substitute_expr(cond, subst), then_block: substitute_stmts(then_block, subst), else_branch: else_branch.as_ref().map(|eb| substitute_else(eb, subst)) },
+        StmtKind::While { cond, body } => StmtKind::While { cond: substitute_expr(cond, subst), body: substitute_stmts(body, subst) },
+        StmtKind::DoUntil { body, cond } => StmtKind::DoUntil { body: substitute_stmts(body, subst), cond: substitute_expr(cond, subst) },
+        StmtKind::For { name, iter, body } => StmtKind::For { name: name.clone(), iter: substitute_expr(iter, subst), body: substitute_stmts(body, subst) },
+        StmtKind::Break => StmtKind::Break,
+        StmtKind::Continue => StmtKind::Continue,
+        StmtKind::FuncDecl { name, params, body, is_async, is_macro } => StmtKind::FuncDecl { name: name.clone(), params: params.clone(), body: substitute_stmts(body, subst), is_async: *is_async, is_macro: *is_macro },
+        StmtKind::Return(opt) => StmtKind::Return(opt.as_ref().map(|e| substitute_expr(e, subst))),
+        StmtKind::Try { body, catch_name, catch_body } => StmtKind::Try { body: substitute_stmts(body, subst), catch_name: catch_name.clone(), catch_body: substitute_stmts(catch_body, subst) },
+        StmtKind::Throw(e) => StmtKind::Throw(substitute_expr(e, subst)),
+        StmtKind::Panic(e) => StmtKind::Panic(substitute_expr(e, subst)),
+        StmtKind::Import { path, alias } => StmtKind::Import { path: path.clone(), alias: alias.clone() },
+        StmtKind::Export { item } => StmtKind::Export { item: Box::new(substitute_stmt(item, subst)) },
+        StmtKind::StructDecl { name, fields } => StmtKind::StructDecl { name: name.clone(), fields: fields.clone() },
+        StmtKind::EnumDecl { name, variants } => StmtKind::EnumDecl { name: name.clone(), variants: variants.clone() },
+        StmtKind::TypeAlias { name, target } => StmtKind::TypeAlias { name: name.clone(), target: target.clone() },
+        StmtKind::Block(stmts) => StmtKind::Block(substitute_stmts(stmts, subst)),
+    };
+    Stmt { kind, span: stmt.span.clone() }
+}
+fn substitute_else(eb: &ElseBranch, subst: &std::collections::HashMap<String, Expr>) -> ElseBranch {
+    match eb {
+        ElseBranch::Else(stmts) => ElseBranch::Else(substitute_stmts(stmts, subst)),
+        ElseBranch::ElseIf(stmt) => ElseBranch::ElseIf(Box::new(substitute_stmt(stmt, subst))),
+    }
+}
+fn substitute_expr(expr: &Expr, subst: &std::collections::HashMap<String, Expr>) -> Expr {
+    let kind = match &expr.kind {
+        ExprKind::Literal(l) => ExprKind::Literal(l.clone()),
+        ExprKind::Ident(name) => {
+            if let Some(repl) = subst.get(name) { return repl.clone(); }
+            ExprKind::Ident(name.clone())
+        }
+        ExprKind::Binary { left, op, right } => ExprKind::Binary { left: Box::new(substitute_expr(left, subst)), op: op.clone(), right: Box::new(substitute_expr(right, subst)) },
+        ExprKind::Unary { op, expr: inner } => ExprKind::Unary { op: op.clone(), expr: Box::new(substitute_expr(inner, subst)) },
+        ExprKind::Call { callee, args } => ExprKind::Call { callee: Box::new(substitute_expr(callee, subst)), args: args.iter().map(|a| substitute_expr(a, subst)).collect() },
+        ExprKind::Array(items) => ExprKind::Array(items.iter().map(|i| substitute_expr(i, subst)).collect()),
+        ExprKind::Index { object, index } => ExprKind::Index { object: Box::new(substitute_expr(object, subst)), index: Box::new(substitute_expr(index, subst)) },
+        ExprKind::Member { object, field } => ExprKind::Member { object: Box::new(substitute_expr(object, subst)), field: field.clone() },
+        ExprKind::Grouping(inner) => ExprKind::Grouping(Box::new(substitute_expr(inner, subst))),
+        ExprKind::Await(inner) => ExprKind::Await(Box::new(substitute_expr(inner, subst))),
+    };
+    Expr { kind, span: expr.span.clone() }
+}
 pub struct EnvShim<'a>(pub(crate) &'a mut Env);
 impl<'a> EnvShim<'a> {
     pub fn define(&mut self, name: impl Into<String>, value: Value) { self.0.define(name.into(), value); }

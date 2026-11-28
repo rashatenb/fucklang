@@ -7,7 +7,8 @@ pub fn register(env: &mut crate::runtime::EnvShim<'_>) {
     for n in [
         "длина","тип","строка","число","пихни","выпихни","верх","низ","обрежь","есть",
         "замени","раздели","соедини","подстрока","модуль","меньше","больше","корень","степень","округли","диапазон",
-        "голова","хвост","срез","вставь","индекс","разверни","пусто","сортируй","добавь","к_строке","поля","варианты"
+        "голова","хвост","срез","вставь","индекс","разверни","пусто","сортируй","добавь","к_строке","поля","варианты","выйди","ВЫЙДИ","пошёл_на","ПОШЁЛ_НА","сука","на",
+        "мат","крик","ору","заебись","хуета","базар","случай","рандом","пиздато","ахуенно"
     ] {
         env.define(n, Value::Native(n.into()));
     }
@@ -97,7 +98,7 @@ pub fn call_native(name: &str, args: &[Value], span: &Span) -> Result<Option<Val
         "модуль" => {
             check_arity(name, args, 1, span)?;
             match &args[0] {
-                Value::Int(n) => Value::Int(n.abs()),
+                Value::Int(n) => Value::Int(n.checked_abs().ok_or_else(|| FuckLangError::runtime(span.clone(),"модуль() переполнился, слишком дохуя"))?),
                 Value::Float(n) => Value::Float(n.abs()),
                 other => return Err(FuckLangError::runtime(span.clone(), format!("модуль() ждёт число, а не {}", other.type_name()))),
             }
@@ -228,6 +229,59 @@ pub fn call_native(name: &str, args: &[Value], span: &Span) -> Result<Option<Val
             match &args[0] {
                 Value::EnumDef { variants, .. } => Value::Array(Rc::new(RefCell::new(variants.iter().map(|s| Value::String(s.clone())).collect()))),
                 other => return Err(FuckLangError::runtime(span.clone(), format!("варианты() ждёт перечисление, а не {}", other.type_name()))),
+            }
+        }
+        "выйди" | "ВЫЙДИ" => {
+            check_arity(name, args, 1, span)?;
+            match &args[0] {
+                Value::Int(n) => { std::process::exit(*n as i32); }
+                other => return Err(FuckLangError::runtime(span.clone(), format!("выйди() ждёт целое число кода выхода, а не {}", other.type_name()))),
+            }
+        }
+        "пошёл_на" | "ПОШЁЛ_НА" => {
+            check_arity(name, args, 1, span)?;
+            let msg = str_arg(name, &args[0], span)?;
+            return Err(FuckLangError::runtime(span.clone(), format!("ПОШЁЛ НА: {}", msg)));
+        }
+        "сука" => { check_arity(name, args, 0, span)?; Value::Bool(true) }
+        "на" => { check_arity(name, args, 0, span)?; Value::Bool(false) }
+        "мат" => {
+            let mats = ["блядь","сука","пиздец","нахуй","ебать","хуйня","заебись","охуенно","пиздато","ёбаный в рот"];
+            let idx = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos() as usize) % mats.len();
+            Value::String(mats[idx].to_string())
+        }
+        "крик" => {
+            check_arity(name, args, 1, span)?;
+            let s = str_arg(name,&args[0],span)?;
+            Value::String(format!("{}!!!", s.to_uppercase()))
+        }
+        "ору" => {
+            check_arity(name, args, 1, span)?;
+            println!("{}", args[0]);
+            Value::Nil
+        }
+        "базар" => {
+            check_arity(name, args, 1, span)?;
+            print!("{}", args[0]);
+            use std::io::Write;
+            std::io::stdout().flush().ok();
+            Value::Nil
+        }
+        "заебись" | "пиздато" | "ахуенно" => { Value::Bool(true) }
+        "хуета" => { Value::Nil }
+        "случай" | "рандом" => {
+            if args.len() == 1 {
+                let max = int_arg(name,&args[0],span)?;
+                if max <= 0 { return Err(FuckLangError::runtime(span.clone(), "случай() ждёт положительное число, долбоёб".to_string())); }
+                let n = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos() as i64) % max;
+                Value::Int(n)
+            } else if args.len() == 2 {
+                let a = int_arg(name,&args[0],span)?; let b = int_arg(name,&args[1],span)?;
+                let range = (b - a).max(1);
+                let n = a + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos() as i64) % range;
+                Value::Int(n)
+            } else {
+                return Err(FuckLangError::runtime(span.clone(), "случай() ждёт 1 или 2 аргумента, еблан".to_string()));
             }
         }
         _ => return Ok(None),

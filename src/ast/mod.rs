@@ -52,7 +52,7 @@ pub enum StmtKind {
     For { name: String, iter: Expr, body: Vec<Stmt> },
     Break,
     Continue,
-    FuncDecl { name: String, params: Vec<String>, body: Vec<Stmt> },
+    FuncDecl { name: String, params: Vec<String>, body: Vec<Stmt>, is_async: bool, is_macro: bool },
     Return(Option<Expr>),
     Try { body: Vec<Stmt>, catch_name: Option<String>, catch_body: Vec<Stmt> },
     Throw(Expr),
@@ -88,4 +88,5 @@ pub enum ExprKind {
     Index { object: Box<Expr>, index: Box<Expr> },
     Member { object: Box<Expr>, field: String },
     Grouping(Box<Expr>),
+    Await(Box<Expr>),
 }

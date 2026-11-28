@@ -101,3 +101,119 @@ fn struct_enum_work() {
     "#;
     assert_eq!(run_ok(src), "ok");
 }
+
+#[test]
+fn overflow_runtime_errors() {
+    let src = r#"
+        ПОПРОБУЙ { БЛЯТЬ x = ДОХУЯ + 1; ВЫВЕДИ("bad"); } ОШИБКА(e) { ВЫВЕДИ("ok"); }
+    "#;
+    assert_eq!(run_ok(src), "ok");
+    // i64::MIN negation overflow path - checked
+    let src3 = r#"
+        БЛЯТЬ m = 0 - ДОХУЯ - 1;
+        ПОПРОБУЙ { БЛЯТЬ y = 0 - m; ВЫВЕДИ("bad"); } ОШИБКА(e) { ВЫВЕДИ("ok"); }
+    "#;
+    assert_eq!(run_ok(src3), "ok");
+}
+
+#[test]
+fn macro_call_by_name_works() {
+    let src = r#"
+        БЛЯТЬ счёт = 0;
+        МАКРОС инк() { счёт = счёт + 1; ВЕРНИ счёт; }
+        БЛЯТЬ a = инк();
+        БЛЯТЬ b = инк();
+        ЕСЛИ (a == 1 && b == 2 && счёт == 2) { ВЫВЕДИ("ok"); } ИНАЧЕ { ВЫВЕДИ("bad"); }
+    "#;
+    assert_eq!(run_ok(src), "ok");
+}
+
+#[test]
+fn block_scope_works() {
+    let src = r#"
+        БЛЯТЬ x = 1;
+        ЕСЛИ (ЕБАТЬ) { БЛЯТЬ y = 2; x = x + y; }
+        ПОПРОБУЙ { ВЫВЕДИ(y); } ОШИБКА(e) { ВЫВЕДИ("ok"); }
+    "#;
+    assert_eq!(run_ok(src), "ok");
+}
+
+#[test]
+fn more_mat_keywords_work() {
+    let src = r#"
+        БЛЯТЬ а = ПИЗДАТО;
+        БЛЯТЬ б = ОХУЕННО;
+        БЛЯТЬ в = ГОВНО;
+        БЛЯТЬ г = ПОХУЙ;
+        БЛЯТЬ i = 0;
+        ПОКА (ЕБАТЬ) { i = i + 1; ЕСЛИ (i > 2) { ЗАЕБАЛО; } }
+        ЕСЛИ (а && б && !в && г == НИХУЯ && i == 3) { ВЫВЕДИ("ok"); } ИНАЧЕ { ВЫВЕДИ("bad"); }
+    "#;
+    assert_eq!(run_ok(src), "ok");
+}
+
+#[test]
+fn async_macro_zhdi_work() {
+    let src = r#"
+        АСИНХРОННО ФУНКЦИЯ привет(имя) { ВЕРНИ "Йо, " + имя; }
+        МАКРОС удвой(х) { ВЕРНИ х + х; }
+        БЛЯТЬ р = ЖДИ привет("брат");
+        ЕСЛИ (р == "Йо, брат" && удвой(21) == 42) { ВЫВЕДИ("ok"); } ИНАЧЕ { ВЫВЕДИ("bad"); }
+    "#;
+    assert_eq!(run_ok(src), "ok");
+}
+
+#[test]
+fn new_stdlib_works() {
+    let src = r#"
+        БЛЯТЬ к = крик("хай");
+        БЛЯТЬ з = заебись();
+        БЛЯТЬ х = хуета();
+        ЕСЛИ (к == "ХАЙ!!!" && з == ЕБАТЬ && х == НИХУЯ) { ВЫВЕДИ("ok"); } ИНАЧЕ { ВЫВЕДИ("bad"); }
+    "#;
+    assert_eq!(run_ok(src), "ok");
+}
+
+#[test]
+fn new_mat_keywords_work() {
+    let src = r#"
+        БЛЯТЬ а = ЗАЕБИСЬ;
+        БЛЯТЬ б = ХУЕВО;
+        ЕСЛИ (а && !б) { ВЫВЕДИ("ok"); } ИНАЧЕ { ВЫВЕДИ("bad"); }
+    "#;
+    assert_eq!(run_ok(src), "ok");
+}
+
+#[test]
+fn yebnut_panics() {
+    let src = r#"
+        ПОПРОБУЙ {
+            ЁБНУТЬ("пиздец ты еблан блять");
+        } ОШИБКА(e) {
+            ВЫВЕДИ("ok");
+        }
+    "#;
+    assert_eq!(run_ok(src), "ok");
+}
+
+#[test]
+fn otyobat_deletes() {
+    let src = r#"
+        БЛЯТЬ tmp = "удали меня";
+        ОТЁБАТЬ tmp;
+        ВЫВЕДИ("ok");
+    "#;
+    assert_eq!(run_ok(src), "ok");
+}
+
+#[test]
+fn blyadstvo_throws() {
+    let src = r#"
+        ПОПРОБУЙ {
+            БЛЯДСТВО("пиздец ты еблан блять");
+        } ОШИБКА(e) {
+            ВЫВЕДИ("ok");
+        }
+    "#;
+    assert_eq!(run_ok(src), "ok");
+}

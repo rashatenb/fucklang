@@ -16,6 +16,14 @@ pub enum TokenKind {
     Pizdec,     // ПИЗДЕЦ
     Huy,        // ХУЙ (false)
     Ebat,       // ЕБАТЬ (true)
+    ZaeBis,     // ЗАЕБИСЬ (true)
+    Khuevo,     // ХУЕВО (false)
+    Suka,         // СУКА (true)
+    Na,           // НА (false)
+    Pizdato,    // ПИЗДАТО (true)
+    Ohuyenno,   // ОХУЕННО (true)
+    Govno,      // ГОВНО (false)
+    Pohuy,      // ПОХУЙ (nil)
     Dohuya,     // ДОХУЯ
 
     // io
@@ -35,6 +43,7 @@ pub enum TokenKind {
     Doebis,     // ДОЕБИСЬ
     Dlya,       // ДЛЯ
     Prervi,     // ПРЕРВИ
+    Zaebalo,    // ЗАЕБАЛО (break)
     Prodolzhay, // ПРОДОЛЖАЙ
 
     // functions
@@ -48,6 +57,12 @@ pub enum TokenKind {
     Oshibka,    // ОШИБКА
     Poymal,     // ПОЙМАЛ
     Proval,     // ПРОВАЛ
+    Yebnut,     // ЁБНУТЬ (panic)
+    Otyobat,    // ОТЁБАТЬ (delete)
+    Blyadstvo,  // БЛЯДСТВО (error/throw)
+    Yebaneshsya,// ЕБАНЁШЬСЯ (panic)
+    Vyyidi,       // ВЫЙДИ (exit)
+    Poshelyona,   // ПОШЁЛ_НА (panic)
 
     // misc
     Importiruy, // ИМПОРТИРУЙ
